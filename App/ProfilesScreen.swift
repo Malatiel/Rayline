@@ -339,7 +339,9 @@ struct ProfilesScreen: View {
 
     private func subscriptionRow(_ source: SubscriptionSource) -> some View {
         let isRefreshing = refreshingSubscriptionIds.contains(source.id)
-        let profileCount = profileManager.profiles.filter { $0.sourceId == source.id || $0.sourceName == source.name }.count
+        let profileCount = profileManager.profiles.filter {
+            $0.sourceId == source.id || ($0.sourceId == nil && $0.sourceName == source.name)
+        }.count
         let hasProfiles = profileCount > 0
         let summary = SubscriptionSourceDisplaySummary(
             source: source,

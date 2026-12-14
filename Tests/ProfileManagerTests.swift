@@ -68,6 +68,77 @@ final class ProfileManagerTests: XCTestCase {
         XCTAssertEqual(mgr.activeProfileId, idB)
     }
 
+    private func sourcedConfig(
+        server: String,
+        sourceId: UUID?,
+        sourceName: String
+    ) -> ProxyConfig {
+        var config = ProxyConfig(
+            proto: .vless,
+            uuid: "uuid-\(server)",
+            server: server,
+            port: 443,
+            name: server
+        )
+        config.sourceId = sourceId
+        config.sourceName = sourceName
+        return config
+    }
+
+    func testDeleteProfilesKeepsSameNamedProfilesOfAnotherSource() {
+        let mgr = makeManager()
+        let sourceA = UUID()
+        let sourceB = UUID()
+
+        mgr.addProfiles([
+            sourcedConfig(server: "a1", sourceId: sourceA, sourceName: "Work"),
+            sourcedConfig(server: "b1", sourceId: sourceB, sourceName: "Work")
+        ])
+
+        mgr.deleteProfiles(sourceId: sourceB, sourceName: "Work")
+
+        XCTAssertEqual(mgr.profiles.map(\.server), ["a1"])
+        XCTAssertEqual(mgr.profiles.first?.sourceId, sourceA)
+    }
+
+    func testDeleteProfilesRemovesLegacyProfileMatchingSourceName() {
+        let mgr = makeManager()
+        let sourceA = UUID()
+
+        mgr.addProfiles([
+            sourcedConfig(server: "legacy", sourceId: nil, sourceName: "Work"),
+            sourcedConfig(server: "owned", sourceId: sourceA, sourceName: "Work")
+        ])
+
+        mgr.deleteProfiles(sourceId: UUID(), sourceName: "Work")
+
+        XCTAssertEqual(mgr.profiles.map(\.server), ["owned"])
+    }
+
+    func testSyncKeepsSameNamedProfilesOfAnotherSource() {
+        let mgr = makeManager()
+        let sourceA = UUID()
+        let sourceB = UUID()
+
+        mgr.addProfiles([sourcedConfig(server: "a1", sourceId: sourceA, sourceName: "Work")])
+        mgr.syncSubscriptionProfiles(
+            [sourcedConfig(server: "b1", sourceId: sourceB, sourceName: "Work")],
+            sourceId: sourceB,
+            sourceName: "Work"
+        )
+
+        XCTAssertEqual(mgr.profiles.map(\.server), ["a1", "b1"])
+
+        mgr.syncSubscriptionProfiles(
+            [sourcedConfig(server: "b2", sourceId: sourceB, sourceName: "Work")],
+            sourceId: sourceB,
+            sourceName: "Work"
+        )
+
+        XCTAssertEqual(mgr.profiles.map(\.server), ["a1", "b2"])
+        XCTAssertEqual(mgr.profiles.last?.sourceId, sourceB)
+    }
+
     func testRenameProfile() {
         let mgr = makeManager()
         mgr.addProfile(sampleConfig(name: "Old"))

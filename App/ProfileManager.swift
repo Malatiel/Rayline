@@ -242,15 +242,12 @@ final class ProfileManager: ObservableObject {
     func deleteProfiles(sourceId: UUID, sourceName: String? = nil) {
         let removedActiveProfile = activeProfileId.map { activeId in
             profiles.contains { profile in
-                profile.id == activeId && (
-                    profile.sourceId == sourceId
-                        || (sourceName != nil && profile.sourceName == sourceName)
-                )
+                profile.id == activeId
+                    && isProfileOwnedBySource(profile, sourceId: sourceId, sourceName: sourceName)
             }
         } ?? false
         profiles.removeAll { profile in
-            profile.sourceId == sourceId
-                || (sourceName != nil && profile.sourceName == sourceName)
+            isProfileOwnedBySource(profile, sourceId: sourceId, sourceName: sourceName)
         }
         if removedActiveProfile {
             activeProfileId = profiles.first?.id
@@ -261,9 +258,15 @@ final class ProfileManager: ObservableObject {
     private func isProfileOwnedBySource(
         _ profile: ProxyConfig,
         sourceId: UUID,
-        sourceName: String
+        sourceName: String?
     ) -> Bool {
-        profile.sourceId == sourceId || profile.sourceName == sourceName
+        if profile.sourceId == sourceId {
+            return true
+        }
+        guard profile.sourceId == nil, let sourceName else {
+            return false
+        }
+        return profile.sourceName == sourceName
     }
 
     func renameProfile(id: UUID, name: String) {
