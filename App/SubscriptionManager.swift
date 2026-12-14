@@ -245,7 +245,7 @@ final class SubscriptionManager: ObservableObject {
         let source = sources[idx]
         guard let url = URL(string: source.url) else {
             return finishRefresh(
-                sourceIndex: idx,
+                sourceId: source.id,
                 added: 0,
                 skipped: 0,
                 failed: 1,
@@ -263,7 +263,7 @@ final class SubscriptionManager: ObservableObject {
             }
             guard !labeledProfiles.isEmpty else {
                 return finishRefresh(
-                    sourceIndex: idx,
+                    sourceId: source.id,
                     added: 0,
                     skipped: 0,
                     failed: max(1, parsed.failureCount),
@@ -286,7 +286,7 @@ final class SubscriptionManager: ObservableObject {
             )
             let message = "Added: \(syncResult.addedCount), duplicates: \(syncResult.skippedDuplicateCount), updated: \(syncResult.updatedCount), removed: \(syncResult.removedCount), failed: \(parsed.failureCount)"
             return finishRefresh(
-                sourceIndex: idx,
+                sourceId: source.id,
                 added: syncResult.addedCount,
                 skipped: syncResult.skippedDuplicateCount,
                 updated: syncResult.updatedCount,
@@ -297,7 +297,7 @@ final class SubscriptionManager: ObservableObject {
             )
         } catch {
             return finishRefresh(
-                sourceIndex: idx,
+                sourceId: source.id,
                 added: 0,
                 skipped: 0,
                 failed: 1,
@@ -307,7 +307,7 @@ final class SubscriptionManager: ObservableObject {
     }
 
     private func finishRefresh(
-        sourceIndex idx: Int,
+        sourceId: UUID,
         added: Int,
         skipped: Int,
         updated: Int = 0,
@@ -317,6 +317,20 @@ final class SubscriptionManager: ObservableObject {
         summary: String? = nil,
         error: String? = nil
     ) -> SubscriptionRefreshResult {
+        guard let idx = sources.firstIndex(where: { $0.id == sourceId }) else {
+            return SubscriptionRefreshResult(
+                sourceId: sourceId,
+                sourceName: "",
+                addedCount: added,
+                skippedDuplicateCount: skipped,
+                updatedCount: updated,
+                removedCount: removed,
+                failedCount: failed,
+                fastestProfileName: fastestProfileName,
+                message: error ?? summary ?? SubscriptionError.sourceNotFound.localizedDescription
+            )
+        }
+
         sources[idx].lastRefreshedAt = Date()
         sources[idx].lastSummary = summary
         sources[idx].lastError = error
