@@ -27,6 +27,7 @@ struct LogScreen: View {
             case .info:
                 matchesFilter = !lower.contains("error")
                     && !lower.contains("fail")
+                    && !lower.contains("fatal")
                     && !lower.contains("warn")
                     && !lower.contains("⚠")
             }

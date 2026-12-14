@@ -169,7 +169,7 @@ struct ProfilesScreen: View {
             protocolName: cfg.protoName,
             route: "\(cfg.server):\(cfg.port)",
             sourceLabel: cfg.sourceName,
-            latencyText: cfg.latencyMs.map { "\($0) ms" } ?? (cfg.latencyUpdatedAt == nil ? lang.t("не проверено", "not checked") : "timeout"),
+            latencyText: cfg.latencyMs.map { "\($0) ms" } ?? (cfg.latencyUpdatedAt == nil ? lang.t("не проверено", "not checked") : lang.t("таймаут", "timeout")),
             isActive: profileManager.activeProfileId == cfg.id,
             activeBadge: lang.t("активный", "active"),
             isDeleteDisabled: false,
