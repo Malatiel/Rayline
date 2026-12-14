@@ -77,7 +77,7 @@ struct ProfilesSummary {
             return "\(latency) ms"
         }
         if profile.latencyUpdatedAt != nil {
-            return text(ru: "timeout", en: "timeout", language: language)
+            return text(ru: "таймаут", en: "timeout", language: language)
         }
         return text(ru: "не проверено", en: "not checked", language: language)
     }

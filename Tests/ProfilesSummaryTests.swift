@@ -101,16 +101,22 @@ final class ProfilesSummaryTests: XCTestCase {
         var timeout = makeConfig(name: "Timeout", server: "timeout.example", port: 443)
         timeout.latencyUpdatedAt = Date(timeIntervalSince1970: 1_800_000_000)
 
-        let summary = ProfilesSummary(
-            profiles: [unchecked, timeout],
-            activeProfileId: nil,
-            isImportExpanded: false,
-            importText: "",
-            vpnState: .disconnected,
-            language: .en
-        )
+        let expectedLabels: [(AppLanguage, [String])] = [
+            (.en, ["not checked", "timeout"]),
+            (.ru, ["не проверено", "таймаут"])
+        ]
+        for (language, labels) in expectedLabels {
+            let summary = ProfilesSummary(
+                profiles: [unchecked, timeout],
+                activeProfileId: nil,
+                isImportExpanded: false,
+                importText: "",
+                vpnState: .disconnected,
+                language: language
+            )
 
-        XCTAssertEqual(summary.rows.map(\.latencyText), ["not checked", "timeout"])
+            XCTAssertEqual(summary.rows.map(\.latencyText), labels)
+        }
     }
 
     func testGivenSubscriptionSourceWithLastSummaryThenDisplaySummaryShowsCountsAndRefreshStatus() {

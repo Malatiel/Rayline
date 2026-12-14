@@ -139,6 +139,35 @@ final class ProfileManagerTests: XCTestCase {
         XCTAssertEqual(mgr.profiles.last?.sourceId, sourceB)
     }
 
+    func testSyncKeepsSeparateProfilesForTheSameConnectionInTwoSubscriptions() {
+        let mgr = makeManager()
+        let sourceA = UUID()
+        let sourceB = UUID()
+        let first = sourcedConfig(server: "shared.example", sourceId: sourceA, sourceName: "Work")
+        let second = sourcedConfig(server: "shared.example", sourceId: sourceB, sourceName: "Work")
+        mgr.addProfile(first)
+
+        let imported = mgr.syncSubscriptionProfiles([second], sourceId: sourceB, sourceName: "Work")
+
+        XCTAssertEqual(imported.addedCount, 1)
+        XCTAssertEqual(mgr.profiles.map(\.id), [first.id, second.id])
+        XCTAssertEqual(mgr.profiles.map(\.sourceId), [sourceA, sourceB])
+
+        var renamed = second
+        renamed.id = UUID()
+        renamed.name = "Renamed by the second subscription"
+        let updated = mgr.syncSubscriptionProfiles([renamed], sourceId: sourceB, sourceName: "Work")
+
+        XCTAssertEqual(updated.updatedCount, 1)
+        XCTAssertEqual(mgr.profiles.map(\.id), [first.id, second.id])
+        XCTAssertEqual(mgr.profiles.map(\.name), [first.name, renamed.name])
+
+        mgr.deleteProfiles(sourceId: sourceB, sourceName: "Work")
+
+        XCTAssertEqual(mgr.profiles.map(\.id), [first.id])
+        XCTAssertEqual(mgr.activeProfileId, first.id)
+    }
+
     func testRenameProfile() {
         let mgr = makeManager()
         mgr.addProfile(sampleConfig(name: "Old"))

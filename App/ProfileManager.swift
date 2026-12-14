@@ -133,7 +133,14 @@ final class ProfileManager: ObservableObject {
             incoming.sourceId = sourceId
             incoming.sourceName = sourceName
 
-            if let idx = profiles.firstIndex(where: { $0.hasSameConnection(as: incoming) }) {
+            let existingIndex = profiles.firstIndex {
+                $0.sourceId == sourceId && $0.hasSameConnection(as: incoming)
+            } ?? profiles.firstIndex {
+                $0.sourceId == nil
+                    && ($0.sourceName == nil || $0.sourceName == sourceName)
+                    && $0.hasSameConnection(as: incoming)
+            }
+            if let idx = existingIndex {
                 let existingId = profiles[idx].id
                 matchedProfileIds.insert(existingId)
                 if !orderedProfileIds.contains(existingId) {
