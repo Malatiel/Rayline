@@ -201,6 +201,76 @@ final class SubscriptionManagerTests: XCTestCase {
         XCTAssertTrue(results.isEmpty)
     }
 
+    /// Deleting a subscription while its refresh is still waiting for the
+    /// provider must not resurrect its profiles once the answer arrives.
+    func testGivenSubscriptionDeletedDuringRefreshThenItsProfilesAreNotWrittenBack() async throws {
+        let subscriptions = SubscriptionManager(subscriptionsDir: tmpDir)
+        let profiles = ProfileManager(profilesDir: tmpDir.appendingPathComponent("profiles"))
+        let source = try subscriptions.addSource(
+            urlString: "https://sub.example/slow",
+            name: "Slow"
+        )
+
+        let summary = await subscriptions.refresh(
+            sourceId: source.id,
+            profileManager: profiles,
+            fetch: { _ in
+                try await Task.sleep(nanoseconds: 20_000_000)
+                await MainActor.run {
+                    subscriptions.deleteSource(id: source.id, profileManager: profiles)
+                }
+                return """
+                vless://00000000-0000-0000-0000-000000000012@slow.example:443?security=tls&type=tcp#Slow
+                """
+            },
+            measureLatency: { _ in nil }
+        )
+
+        XCTAssertEqual(summary.sourceId, source.id)
+        XCTAssertEqual(summary.addedCount, 0)
+        XCTAssertEqual(summary.message, SubscriptionError.sourceNotFound.localizedDescription)
+        XCTAssertTrue(subscriptions.sources.isEmpty)
+        XCTAssertTrue(profiles.profiles.isEmpty, "A deleted subscription must not put its profiles back")
+    }
+
+    /// Refreshes resolve their target by id, so removing a neighbouring
+    /// subscription must not shift which source gets the new profiles.
+    func testGivenNeighbouringSubscriptionDeletedDuringRefreshThenResultStillTargetsTheRefreshedSource() async throws {
+        let subscriptions = SubscriptionManager(subscriptionsDir: tmpDir)
+        let profiles = ProfileManager(profilesDir: tmpDir.appendingPathComponent("profiles"))
+        let first = try subscriptions.addSource(
+            urlString: "https://sub.example/first",
+            name: "First"
+        )
+        let second = try subscriptions.addSource(
+            urlString: "https://sub.example/second",
+            name: "Second"
+        )
+
+        let summary = await subscriptions.refresh(
+            sourceId: second.id,
+            profileManager: profiles,
+            fetch: { _ in
+                try await Task.sleep(nanoseconds: 20_000_000)
+                await MainActor.run {
+                    subscriptions.deleteSource(id: first.id, profileManager: profiles)
+                }
+                return """
+                vless://00000000-0000-0000-0000-000000000021@beta.example:443?security=tls&type=tcp#Beta
+                """
+            },
+            measureLatency: { _ in nil }
+        )
+
+        XCTAssertEqual(summary.sourceId, second.id)
+        XCTAssertEqual(summary.sourceName, "Second")
+        XCTAssertEqual(summary.addedCount, 1)
+        XCTAssertEqual(subscriptions.sources.map(\.id), [second.id])
+        XCTAssertEqual(profiles.profiles.map(\.sourceName), ["Second"])
+        XCTAssertEqual(subscriptions.sources.first?.lastError, nil)
+        XCTAssertNotNil(subscriptions.sources.first?.lastRefreshedAt)
+    }
+
     func testGivenSubscriptionRefreshWhenBodyContainsProfilesThenProfilesAreLabeledBySource() async throws {
         let subscriptions = SubscriptionManager(subscriptionsDir: tmpDir)
         let profiles = ProfileManager(profilesDir: tmpDir.appendingPathComponent("profiles"))

@@ -255,6 +255,18 @@ final class SubscriptionManager: ObservableObject {
 
         do {
             let text = try await fetch(url)
+            // The user can delete the subscription while the provider is still
+            // answering. Writing its profiles afterwards would resurrect them,
+            // so the source has to still exist before the sync runs.
+            guard sources.contains(where: { $0.id == source.id }) else {
+                return finishRefresh(
+                    sourceId: source.id,
+                    added: 0,
+                    skipped: 0,
+                    failed: 0,
+                    error: SubscriptionError.sourceNotFound.localizedDescription
+                )
+            }
             let parsed = ProfileImportParser.parse(text)
             var labeledProfiles = parsed.profiles
             for index in labeledProfiles.indices {
