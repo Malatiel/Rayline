@@ -228,6 +228,7 @@ final class SubscriptionManagerTests: XCTestCase {
 
         XCTAssertEqual(summary.sourceId, source.id)
         XCTAssertEqual(summary.addedCount, 0)
+        XCTAssertEqual(summary.failedCount, 1, "A lost subscription must still read as a failure")
         XCTAssertEqual(summary.message, SubscriptionError.sourceNotFound.localizedDescription)
         XCTAssertTrue(subscriptions.sources.isEmpty)
         XCTAssertTrue(profiles.profiles.isEmpty, "A deleted subscription must not put its profiles back")

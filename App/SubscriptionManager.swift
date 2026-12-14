@@ -263,7 +263,7 @@ final class SubscriptionManager: ObservableObject {
                     sourceId: source.id,
                     added: 0,
                     skipped: 0,
-                    failed: 0,
+                    failed: 1,
                     error: SubscriptionError.sourceNotFound.localizedDescription
                 )
             }
