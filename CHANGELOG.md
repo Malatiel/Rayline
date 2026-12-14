@@ -12,6 +12,17 @@ This project uses semantic versioning where possible:
 
 No unreleased changes yet.
 
+## 1.2.2 - 2026-12-14
+
+### Fixed
+
+- Deleting a subscription during a refresh no longer restores its profiles
+  or changes the refresh status of another subscription.
+- Profiles stay with their own subscription when two subscriptions share a
+  name or include the same connection.
+- Fatal log messages are highlighted as errors and excluded from the Info filter.
+- Profile timeout labels follow the selected interface language.
+
 ## 1.2.1 - 2026-07-20
 
 ### Added
