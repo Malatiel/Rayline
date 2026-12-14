@@ -143,7 +143,7 @@ struct LogScreen: View {
 
     private func logLineColor(_ line: String) -> Color {
         let lower = line.lowercased()
-        if lower.contains("ошибка") || lower.contains("error") || lower.contains("fail") {
+        if lower.contains("ошибка") || lower.contains("error") || lower.contains("fail") || lower.contains("fatal") {
             return .red.opacity(0.85)
         }
         if lower.contains("подключено") || lower.contains("connected") || lower.contains("sha256 ✓") {
