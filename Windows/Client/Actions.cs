@@ -10,20 +10,22 @@ internal sealed partial class MainWindow
 
     private void Report(Exception error)
     {
+        log.Add(LogEvent.OperationFailed);
+        if (closing || IsDisposed) return;
         Reveal();
         string message = error switch
         {
-            FormatException => T("Проверьте ссылки и параметры профиля. Пустой или некорректный список не сохранён.",
-                                 "Check the profile links and options. Empty or malformed lists were not saved."),
-            HttpRequestException or InvalidDataException => T("Проверьте доступность и формат HTTPS-подписки.",
-                                                               "Check the HTTPS subscription and its format."),
+            FormatException => T("Проверьте ссылки и параметры профиля. Для импорта QR нужен один код в PNG или JPEG.",
+                                 "Check profile links and options. QR import requires one code in a PNG or JPEG."),
+            HttpRequestException or InvalidDataException => T("Не удалось получить или проверить данные. Проверьте источник и доступ к сети.",
+                                                               "Could not fetch or validate data. Check the source and network."),
             OperationCanceledException => T("Истекло время ожидания.", "The operation timed out."),
             CryptographicException => T("Проверьте локальные данные и контрольную сумму sing-box.exe.",
                                         "Check local data and the sing-box.exe checksum."),
             _ => T("Проверьте sing-box.exe, порт 10808, доступ к данным и настройки прокси Windows. При активном PAC используйте локальный режим.",
                    "Check sing-box.exe, port 10808, data access and Windows proxy settings. Use local mode with PAC.")
         };
-        status.Text = T("Операция не выполнена", "Operation failed");
+        status.Text = session?.GuardActive == true ? GuardMessage : T("Операция не выполнена", "Operation failed");
         MessageBox.Show(this, message, "Rayline", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
@@ -34,7 +36,7 @@ internal sealed partial class MainWindow
         finally { UpdateActions(); }
     }
 
-    private async void RunAsync(string title, Func<CancellationToken, Task> operation)
+    private async void RunAsync(string title, Func<CancellationToken, Task> operation, bool refreshAfter = false)
     {
         if (active != null) return;
         using var request = new CancellationTokenSource();
@@ -44,6 +46,7 @@ internal sealed partial class MainWindow
         try { await operation(request.Token); }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
+            log.Add(LogEvent.Canceled);
             status.Text = T("Отменено", "Cancelled");
         }
         catch (Exception ex) when (IsClientError(ex)) { Report(ex); }
@@ -52,7 +55,44 @@ internal sealed partial class MainWindow
             active = null;
             UpdateActions();
             if (closing) Close();
+            else if (refreshAfter) RefreshDue();
         }
+    }
+
+    private void EditPreferences()
+    {
+        scheduled?.Cancel();
+        using var dialog = new PreferencesWindow(preferences);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var next = dialog.Value;
+        Guid? startup = next.AutoConnect ? (preferences.AutoConnect ? catalog.StartupProfile : Selected?.Id) : null;
+        if (startup != catalog.StartupProfile)
+            Save(catalog with { StartupProfile = startup, Selected = startup ?? catalog.Selected });
+        store.Write(SettingsFile, next);
+        preferences = next;
+        dialog.ApplyLoginItem();
+        ApplyAppearance();
+        Populate();
+        log.Add(LogEvent.SettingsSaved);
+        RefreshDue();
+    }
+
+    private void ShowLog()
+    {
+        using var dialog = new LogsWindow(log, preferences);
+        dialog.ShowDialog(this);
+    }
+
+    private void RecoverProxy()
+    {
+        try { proxy.Restore(); }
+        catch
+        {
+            log.Add(LogEvent.ProxyRecoveryFailed);
+            throw;
+        }
+        status.Text = T("Восстановление завершено", "Recovery complete");
+        log.Add(LogEvent.ProxyRestored);
     }
 
     private void Save(Catalog next)
@@ -76,50 +116,58 @@ internal sealed partial class MainWindow
         var binary = Backend.Select(picker.FileName);
         if (Confirm(T("Этот файл получит данные подключения. Вы проверили его источник и разрешаете запуск при подключении?",
                       "This file will receive connection credentials. Have you verified its source and approved use on connect?")
-                    + "\n\nSHA-256\n" + binary.Sha256))
+                    + "\n\nSHA-256\n" + binary.Sha256
+                    + (binary.CronetSha256 == null ? "" : "\nlibcronet.dll\n" + binary.CronetSha256)))
+        {
             Save(catalog with { Backend = binary });
+            log.Add(LogEvent.BackendSelected);
+            status.Text = T("Выбран sing-box", "sing-box selected");
+        }
     }
 
-    private void Toggle()
+    private void InstallBackend()
     {
-        if (active != null) { active.Cancel(); return; }
-        if (session != null) { Disconnect(); return; }
-        if (Selected is not { } entry) return;
-        Reveal();
-        var profile = ProxyProfile.Parse(entry.Link);
-        if (catalog.Backend == null) SelectBackend();
-        if (catalog.Backend is not { } binary) return;
-        if ((profile.AllowInsecure || (profile.Protocol is "vless" or "trojan" && profile.Security == "none"))
-            && !Confirm(T("Профиль отключает TLS или проверку сертификата. Продолжить?",
-                          "This profile disables TLS or certificate validation. Continue?"))) return;
-        if (useProxy.Checked && !Confirm(T(
-            "Временно заменить HTTP/HTTPS-прокси Windows? Автообнаружение и исключения останутся активными. Другие протоколы могут обойти общий прокси.",
-            "Temporarily replace Windows HTTP/HTTPS settings? Auto-detection and bypass rules remain active. Other protocols may bypass a previous global proxy."))) return;
-        Save(catalog with { Selected = entry.Id });
-        RunAsync(T("Подключение…", "Connecting…"), async token =>
+        string version = BackendDownload.Version;
+        if (!Confirm(T($"Загрузить sing-box {version} с GitHub (SagerNet), проверить SHA-256 и использовать для следующих подключений? Процесс получит данные профилей.",
+                       $"Download sing-box {version} from GitHub (SagerNet), verify SHA-256 and use it for future connections? It will receive profile credentials."))) return;
+        RunAsync(T("Загрузка sing-box…", "Downloading sing-box…"), async token =>
         {
-            proxy.Restore();
-            session = await ProxySession.Start(new SingBoxProcess(binary, profile), proxy, useProxy.Checked, token);
-            monitor.Start();
-            string mode = useProxy.Checked ? T("Прокси Windows", "Windows proxy") : T("Локальный прокси", "Local proxy");
-            status.Text = mode + "  ·  " + DisplayName(entry, profile);
+            var binary = await BackendDownload.Install(folder, token);
+            token.ThrowIfCancellationRequested();
+            Save(catalog with { Backend = binary });
+            log.Add(LogEvent.BackendSelected);
+            status.Text = T("Проверен и выбран sing-box ", "Verified and selected sing-box ") + version;
         });
     }
 
-    private void Disconnect()
+    private void ForgetBackend()
     {
-        monitor.Stop();
-        var previous = session;
-        session = null;
-        previous?.Dispose();
-        status.Text = T("Отключено", "Disconnected");
+        Save(catalog with { Backend = null });
+        status.Text = T("Выбор сброшен. Файлы оставлены на диске.", "Selection cleared. Files remain on disk.");
+    }
+
+    private void ImportQr()
+    {
+        using var picker = new OpenFileDialog
+        {
+            Filter = "PNG, JPEG|*.png;*.jpg;*.jpeg",
+            CheckFileExists = true,
+            RestoreDirectory = true,
+            DereferenceLinks = false,
+            AddToRecent = false
+        };
+        if (picker.ShowDialog(this) == DialogResult.OK) ImportText(QrImage.FromFile(picker.FileName));
     }
 
     private void Import(bool clipboard)
     {
         string? text = clipboard ? Clipboard.GetText() : Prompt(
             T("Ссылки, Base64 или HTTPS-подписка", "Links, Base64 or HTTPS subscription"), "", true);
-        if (text == null) return;
+        if (text != null) ImportText(clipboard && text.Length == 0 ? QrImage.ClipboardImage() : text);
+    }
+
+    private void ImportText(string text)
+    {
         text = text.Trim();
         if (text.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
@@ -132,6 +180,7 @@ internal sealed partial class MainWindow
         {
             filter.Clear();
             Save(next with { Selected = next.Profiles[^added].Id });
+            log.Add(LogEvent.ProfilesImported);
         }
         status.Text = T($"Добавлено профилей — {added}", $"Profiles added — {added}");
     }
@@ -145,15 +194,7 @@ internal sealed partial class MainWindow
     {
         if (!Confirm(T($"Запросить и обновить профили с {source.IdnHost}? Адрес подписки будет сохранён.",
                        $"Fetch and update profiles from {source.IdnHost}? The subscription URL will be saved."))) return;
-        RunAsync(T("Обновление подписки…", "Refreshing subscription…"), async token =>
-        {
-            string body = await Subscription.Fetch(source, token);
-            token.ThrowIfCancellationRequested();
-            var next = catalog.Import(body, source.AbsoluteUri);
-            filter.Clear();
-            Save(next);
-            status.Text = T("Подписка обновлена", "Subscription updated");
-        });
+        RunAsync(T("Обновление подписки…", "Refreshing subscription…"), token => Refresh([source.AbsoluteUri], false, token));
     }
 
     private void CopyLink()
@@ -175,7 +216,10 @@ internal sealed partial class MainWindow
         if (Selected is not { } entry) return;
         if (Confirm(entireSource ? T("Удалить подписку со всеми профилями?", "Remove this subscription and all its profiles?")
                                  : T("Удалить выбранный профиль?", "Delete the selected profile?")))
+        {
             Save(catalog.Remove(entry.Id, entireSource));
+            log.Add(entireSource ? LogEvent.SubscriptionDeleted : LogEvent.ProfileDeleted);
+        }
     }
 
     private string? Prompt(string title, string initial, bool multiline)
@@ -208,6 +252,7 @@ internal sealed partial class MainWindow
         dialog.Controls.Add(buttons);
         dialog.AcceptButton = ok;
         dialog.CancelButton = cancel;
+        ThemeManager.Apply(dialog, preferences.Theme);
         return dialog.ShowDialog(this) == DialogResult.OK ? input.Text : null;
     }
 }

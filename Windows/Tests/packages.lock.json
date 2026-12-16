@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows7.0": {
+      "ZXing.Net": {
+        "type": "Transitive",
+        "resolved": "0.16.11",
+        "contentHash": "OZfAVu88hl87BffQ+rlWCj/vLvAhhCK4QnFaoveeF/MY8SjHNSYBQ3qyUEWlPKNgBQGh1syXhCDg10vUnCsqkg=="
+      },
+      "rayline.core": {
+        "type": "Project",
+        "dependencies": {
+          "ZXing.Net": "[0.16.11, 0.16.11]"
+        }
+      }
+    },
+    "net10.0-windows7.0/win-x64": {}
+  }
+}

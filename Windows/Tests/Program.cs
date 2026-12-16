@@ -9,11 +9,20 @@ internal static class Program
     {
         TestStore();
         TestBackend();
+        await BackendDownloadTests.Run();
+        PreferencesTests.Run();
+        RefreshTests.Run();
+        Console.WriteLine("Backend verification, preferences and diagnostics passed.");
+        QrTests.Run();
+        Console.WriteLine("QR import passed.");
         Console.WriteLine("Protected storage passed.");
         ParserTests.Run();
         await ProfileTests.Run();
         Console.WriteLine("Parser, configuration and profiles passed.");
         await SystemProxyTests.Run();
+        await ConnectionTests.Run();
+        await FailoverTests.Run();
+        Console.WriteLine("Reconnect, guard, failover and tunnel checks passed.");
         TestListener();
         Console.WriteLine("Proxy transactions and listener ownership passed.");
     }
@@ -53,6 +62,20 @@ internal static class Program
                         && start.ArgumentList.SequenceEqual(["run", "-c", "stdin"]), "Secret-free arguments");
                 Reject<IOException>(() => File.WriteAllText(path, "replacement"));
             }
+            string dll = Path.Combine(directory, "libcronet.dll");
+            try
+            {
+                File.WriteAllText(dll, "synthetic dependency");
+                Reject<CryptographicException>(() => { using var unexpected = backend.Verify(); });
+                var withDll = Backend.Select(path);
+                using (withDll.Verify())
+                    Reject<IOException>(() => File.WriteAllText(dll, "changed"));
+                File.WriteAllText(dll, "changed");
+                Reject<CryptographicException>(() => withDll.Verify());
+                File.Delete(dll);
+                Reject<CryptographicException>(() => withDll.Verify());
+            }
+            finally { File.Delete(dll); }
             File.WriteAllText(path, "replacement");
             Reject<CryptographicException>(() => backend.Verify());
         }

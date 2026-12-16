@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <PackageReference Include="ZXing.Net" Version="[0.16.11]" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
     <InternalsVisibleTo Include="Rayline" />
     <InternalsVisibleTo Include="Rayline.Tests" />

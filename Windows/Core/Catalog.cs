@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Rayline;
 
 internal sealed record SavedProfile(Guid Id, string Link, string? Source, string? Alias = null)
@@ -9,11 +11,31 @@ internal sealed record Catalog
 {
     public SavedProfile[] Profiles { get; init; } = [];
     public Guid? Selected { get; init; }
+    public Guid? StartupProfile { get; init; }
+
+    [JsonIgnore]
+    public SavedProfile? StartupEntry => Profiles.FirstOrDefault(p => p.Id == StartupProfile);
     public Backend? Backend { get; init; }
+    public IReadOnlyDictionary<string, DateTimeOffset> RefreshedAt { get; init; } = new Dictionary<string, DateTimeOffset>();
+
+    [JsonIgnore]
+    public string[] Sources => Profiles.Select(p => p.Source).OfType<string>()
+        .Where(source => !string.IsNullOrWhiteSpace(source)).Distinct(StringComparer.Ordinal).ToArray();
+
+    public string[] SourcesDue(DateTimeOffset now) => Sources.Where(source =>
+        !RefreshedAt.TryGetValue(source, out var last) || last > now || now - last >= TimeSpan.FromHours(6)).ToArray();
+
+    public Guid? Fastest(Guid selected, IReadOnlyDictionary<Guid, int?> times)
+    {
+        string? source = Profiles.FirstOrDefault(p => p.Id == selected)?.Source;
+        if (string.IsNullOrWhiteSpace(source)) return null;
+        return Profiles.Where(p => p.Source == source && times.GetValueOrDefault(p.Id) is >= 0)
+            .MinBy(p => times[p.Id])?.Id;
+    }
 
     // Parse the entire response before replacing a subscription. A provider
     // cannot remove profiles from another source that happens to use the same link.
-    public Catalog Import(string text, string? source = null)
+    public Catalog Import(string text, string? source = null, DateTimeOffset? refreshed = null)
     {
         var incoming = ProxyProfile.Import(text);
         var previous = Profiles.Where(p => p.Source == source)
@@ -35,7 +57,12 @@ internal sealed record Catalog
             else additions.Add(new SavedProfile(Guid.NewGuid(), profile.Link, source));
         }
         result.InsertRange(position, additions);
-        return Replace(result.ToArray());
+        var next = Replace(result.ToArray());
+        if (string.IsNullOrWhiteSpace(source) || refreshed == null) return next;
+        return next with
+        {
+            RefreshedAt = new Dictionary<string, DateTimeOffset>(RefreshedAt) { [source] = refreshed.Value }
+        };
     }
 
     public Catalog Rename(Guid id, string name) => this with
@@ -46,7 +73,12 @@ internal sealed record Catalog
     public Catalog Remove(Guid id, bool entireSource)
     {
         string? group = entireSource ? Profiles.Single(p => p.Id == id).Source : null;
-        return Replace(Profiles.Where(p => group == null ? p.Id != id : p.Source != group).ToArray());
+        var next = Replace(Profiles.Where(p => group == null ? p.Id != id : p.Source != group).ToArray());
+        var remaining = next.Sources.ToHashSet(StringComparer.Ordinal);
+        return next with
+        {
+            RefreshedAt = RefreshedAt.Where(pair => remaining.Contains(pair.Key)).ToDictionary()
+        };
     }
 
     private Catalog Replace(SavedProfile[] profiles) => this with

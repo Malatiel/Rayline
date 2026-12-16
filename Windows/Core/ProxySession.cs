@@ -10,70 +10,111 @@ internal interface IProxyProcess : IDisposable
     bool HasExited { get; }
 }
 
-internal sealed class ProxySession : IDisposable
+internal sealed class ProxySession(SystemProxy proxy, bool useSystemProxy) : IDisposable
 {
     public const int Port = 10808;
-    private readonly IProxyProcess process;
-    private SystemProxy? ownedProxy;
-    private bool disposed;
-
-    private ProxySession(IProxyProcess process) => this.process = process;
-
-    public bool HasExited => process.HasExited;
+    private IProxyProcess? process;
+    private bool ownsProxy, disposed;
+    public bool HasExited => process?.HasExited == true;
+    public bool GuardActive => ownsProxy && process == null;
 
     public static async Task<ProxySession> Start(IProxyProcess process, SystemProxy proxy,
                                                 bool useSystemProxy, CancellationToken cancellation)
     {
-        var session = new ProxySession(process);
+        var session = new ProxySession(proxy, useSystemProxy);
+        await session.Launch(process, cancellation, retry: false);
+        return session;
+    }
+
+    internal async Task<bool> Launch(IProxyProcess child, CancellationToken cancellation, bool retry)
+    {
+        bool acquired = false;
         try
         {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (process != null) throw new InvalidOperationException("Proxy process already running.");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            await process.Launch(timeout.Token);
+            try
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                await child.Launch(timeout.Token);
+                timeout.Token.ThrowIfCancellationRequested();
+                if (child.HasExited) throw new IOException("Backend exited during startup.");
+            }
+            catch (Exception error) when (retry && error is (IOException or OperationCanceledException))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return false;
+            }
+
+            // Reuse a guarded snapshot across process replacements. Proxy errors
+            // must reach the caller even when the backend itself can be retried.
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (useSystemProxy && !ownsProxy) acquired = proxy.Enable(Port);
             timeout.Token.ThrowIfCancellationRequested();
-            if (useSystemProxy && proxy.Enable(Port)) session.ownedProxy = proxy;
-            timeout.Token.ThrowIfCancellationRequested();
-            if (process.HasExited) throw new IOException("Backend exited during startup.");
-            return session;
+            if (child.HasExited)
+            {
+                if (retry) return false;
+                throw new IOException("Backend exited during startup.");
+            }
+            ownsProxy |= acquired;
+            process = child;
+            return true;
         }
-        catch
+        finally
         {
-            session.Dispose();
-            throw;
+            if (process != child)
+            {
+                try { if (acquired) proxy.Restore(); }
+                finally { child.Dispose(); }
+            }
         }
+    }
+
+    internal void Stop(bool keepProxy)
+    {
+        var previous = process;
+        process = null;
+        try
+        {
+            if (ownsProxy && !keepProxy)
+            {
+                proxy.Restore();
+                ownsProxy = false;
+            }
+        }
+        finally { previous?.Dispose(); }
     }
 
     public void Dispose()
     {
-        if (disposed) return;
         disposed = true;
-        try { ownedProxy?.Restore(); }
-        finally { process.Dispose(); }
+        Stop(keepProxy: false);
     }
 }
 
-internal sealed class SingBoxProcess(Backend backend, ProxyProfile profile) : IProxyProcess
+internal sealed class SingBoxProcess(Backend backend, IReadOnlyList<ProxyProfile> profiles) : IProxyProcess
 {
     private readonly SafeFileHandle job = WindowsProcess.CreateJob();
     private readonly Process child = new();
+    private IDisposable? binaries;
     public bool HasExited => child.HasExited;
 
     public async Task Launch(CancellationToken cancellation)
     {
-        // Keep the verified file locked against replacement through Process.Start.
-        using (await Task.Run(backend.Verify, cancellation))
-        {
-            cancellation.ThrowIfCancellationRequested();
-            child.StartInfo = backend.StartInfo();
-            if (!child.Start()) throw new IOException("Backend startup failed.");
-            WindowsProcess.Attach(job, child);
-        }
+        // Keep both files locked in case the backend loads Cronet lazily.
+        binaries = await Task.Run(backend.Verify, cancellation);
+        cancellation.ThrowIfCancellationRequested();
+        child.StartInfo = backend.StartInfo();
+        if (!child.Start()) throw new IOException("Backend startup failed.");
+        WindowsProcess.Attach(job, child);
         // Closing the job also unblocks a pipe write if the child stops reading.
         using var onCancel = cancellation.Register(job.Dispose);
         // Drain output without logging server names, links or configuration errors.
         child.BeginErrorReadLine();
         child.BeginOutputReadLine();
-        byte[] config = SingBoxConfig.Build(profile, ProxySession.Port);
+        byte[] config = SingBoxConfig.Build(profiles, ProxySession.Port);
         try
         {
             await child.StandardInput.BaseStream.WriteAsync(config, cancellation);
@@ -93,5 +134,6 @@ internal sealed class SingBoxProcess(Backend backend, ProxyProfile profile) : IP
     {
         job.Dispose();
         child.Dispose();
+        binaries?.Dispose();
     }
 }

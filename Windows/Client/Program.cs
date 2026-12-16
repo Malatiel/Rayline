@@ -8,15 +8,21 @@ namespace Rayline;
 
 internal static class Program
 {
-    internal static string T(string ru, string en) =>
-        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" ? ru : en;
+    internal static AppLanguage Language { get; set; }
+    internal static string T(string ru, string en) => Language switch
+    {
+        AppLanguage.Russian => ru,
+        AppLanguage.English => en,
+        _ => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" ? ru : en
+    };
 
     // Never pass exception messages to a log or dialog. They can contain a
     // provider URL, credentials, the proxy server or a local path.
     internal static bool IsClientError(Exception ex) => ex is IOException or InvalidDataException
         or UnauthorizedAccessException or CryptographicException or JsonException or Win32Exception
         or ArgumentException or FormatException or InvalidOperationException or OperationCanceledException
-        or HttpRequestException or ExternalException or AggregateException or NotSupportedException;
+        or HttpRequestException or ExternalException or AggregateException or NotSupportedException
+        or System.Security.SecurityException;
 
     [STAThread]
     private static void Main()
@@ -34,7 +40,7 @@ internal static class Program
             try
             {
                 proxy.Restore();
-                using var window = new MainWindow(store, proxy);
+                using var window = new MainWindow(store, proxy, folder);
                 Application.Run(window);
             }
             finally { proxy.Restore(); }
