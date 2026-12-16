@@ -254,7 +254,7 @@ final class SubscriptionManager: ObservableObject {
             )
         }
         defer { refreshing.remove(sourceId) }
-        guard let url = URL(string: source.url) else {
+        guard let url = try? normalizeURL(source.url) else {
             return finishRefresh(
                 sourceId: source.id,
                 added: 0,
@@ -488,7 +488,12 @@ final class SubscriptionManager: ObservableObject {
             throw SubscriptionError.proxyLinkNotSubscription
         }
 
-        guard let url = URL(string: trimmed),
+        // Reject multiple pasted links before Foundation can percent-encode
+        // credentials from the next line into the subscription request.
+        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil,
+              !trimmed.contains("\\"),
+              let url = URL(string: trimmed), url.host?.isEmpty == false,
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
             throw SubscriptionError.invalidURL
         }

@@ -83,6 +83,16 @@ final class SubscriptionManagerTests: XCTestCase {
         }
     }
 
+    func testSubscriptionURLCannotAbsorbAnotherPastedProfile() {
+        let manager = SubscriptionManager(subscriptionsDir: tmpDir)
+        for value in ["https://provider.example/list\ntrojan://sample@node.example:443",
+                      "https://provider.example/list https://other.example",
+                      "https://provider.example/list\\ambiguous", "https://"] {
+            XCTAssertThrowsError(try manager.addSource(urlString: value, name: "Test"))
+        }
+        XCTAssertTrue(manager.sources.isEmpty)
+    }
+
     func testGivenProxyLinkWithSurroundingWhitespaceThenItIsStillRecognised() throws {
         let manager = SubscriptionManager(subscriptionsDir: tmpDir)
         XCTAssertThrowsError(
