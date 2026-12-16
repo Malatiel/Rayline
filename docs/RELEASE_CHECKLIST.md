@@ -67,6 +67,10 @@ for ZXing.Net. Runtime licenses come from the restored .NET packages.
 - Run **Build & Release** manually against the release commit. A manual run
   uses the plist version, builds all three packages and verifies their names,
   ZIP integrity and checksums. It cannot publish a release.
+- Linux checks the version and scans for private data first. Windows and
+  macOS then build in parallel. One Mac runs the Swift tests and builds
+  both architectures in separate directories. Verification requires all
+  three packages before a tag can publish the release.
 - Check the privacy scan, Swift tests, Windows tests and all three builds.
   Verify the platform artifacts as described below. Keep the existing
   [manual macOS checklist](MANUAL_GUI_CHECKLIST.md) separate from automated
