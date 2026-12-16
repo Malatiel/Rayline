@@ -285,9 +285,12 @@ jobs:
           Download the ZIP for your platform and its matching SHA-256 checksum. Verify the checksum before extracting the archive.
 
           * **macOS 13+** — choose arm64 for Apple Silicon or x86_64 for Intel. Move Rayline.app to Applications. The app includes sing-box. Notarization depends on the signing credentials available to the build.
-          * **Windows 10/11 x64** — extract the entire folder and open Rayline.exe. The .NET runtime is included. Download sing-box in the app with SHA-256 verification or select a verified local copy.
+          * **Windows 10/11 x64** — extract the entire portable ZIP and open Rayline.exe. The Windows preview is unsigned. The .NET runtime is included. Download sing-box in the app with SHA-256 verification or select a verified local copy.
 
           Rayline proxies traffic from compatible applications. GUI verification is manual. Keep proxy links and subscription URLs private.
           NOTES
+          docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
+          printf '\n[Release notes](%s/CHANGELOG.md) · [Windows setup](%s/Windows/README.md) · [macOS setup](%s/README.md#quick-start-pre-built)\n' \
+            "$docs" "$docs" "$docs" >> "$notes"
           gh release create "$GITHUB_REF_NAME" "${options[@]}" --notes-file "$notes" \
             release/rayline-{macos-arm64,macos-x86_64,windows-x64}.zip{,.sha256}

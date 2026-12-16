@@ -10,6 +10,13 @@ This project uses semantic versioning where possible:
 
 ## Unreleased
 
+## 1.3.0 - 2026-12-16
+
+The first release with packages for both macOS and Windows. Windows x64
+is a portable preview with a bundled .NET runtime and a separate sing-box
+download. The Windows executable is unsigned. GUI behavior was not tested
+for this release.
+
 ### Added
 
 - Rayline Möbius app icon for macOS and Windows, including the Windows
