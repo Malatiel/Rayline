@@ -10,7 +10,7 @@ internal static class SystemProxyTests
     public static async Task Run()
     {
         var empty = new Fake();
-        empty.Client().Restore();
+        Require(!empty.Client().Restore(), "Nothing was recovered without a snapshot.");
         Reject<ArgumentOutOfRangeException>(() => empty.Client().Enable(0));
         Reject<ArgumentOutOfRangeException>(() => empty.Client().Enable(65536));
         Require(empty.Reads == 0 && empty.Writes == 0, "Empty recovery and invalid ports must not access WinINet.");
@@ -33,7 +33,7 @@ internal static class SystemProxyTests
         restart.Client().Enable(Port);
         Require(restart.Current == new LanProxy(11, Local), "Preserve auto-detect without activating dormant rules.");
         Reject<InvalidOperationException>(() => restart.Client().Enable(Port + 1));
-        restart.Client().Restore();
+        Require(restart.Client().Restore(), "Report recovery of a saved snapshot.");
         Require(restart.Current == initial && restart.Snapshot == null, "A new instance must recover the original settings.");
 
         var single = new Fake { Current = new(3, "old.example:80") };
@@ -52,7 +52,7 @@ internal static class SystemProxyTests
         manual.Client().Enable(Port);
         Require(manual.Current.Server == Local + ";socks=other.example:1080", "Preserve other active protocols.");
         manual.Current = new(1, "new.example:8080");
-        manual.Client().Restore();
+        Require(manual.Client().Restore(), "A superseded snapshot is still processed.");
         Require(manual.Writes == 1 && manual.Snapshot == null, "Never overwrite a manual server replacement.");
 
         var edit = new Fake();
@@ -102,7 +102,7 @@ internal static class SystemProxyTests
             retry.Current = retry.Current with { Server = next.Server };
             throw new IOException();
         };
-        Reject<IOException>(retry.Client().Restore);
+        Reject<IOException>(() => retry.Client().Restore());
         Require(retry.Snapshot != null, "Failed restoration must retain the snapshot.");
         retry.OnWrite = null;
         retry.Client().Restore();

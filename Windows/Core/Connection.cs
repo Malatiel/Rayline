@@ -15,6 +15,8 @@ internal sealed class Connection(Func<IProxyProcess> create, SystemProxy proxy,
 
     public bool HasExited => session.HasExited;
     public bool GuardActive => guard && session.GuardActive;
+    public bool ProxyChanged => session.ProxyChanged;
+    public bool CheckSystemProxy() => session.CheckSystemProxy();
 
     public async Task Start(CancellationToken cancellation)
     {
@@ -31,10 +33,11 @@ internal sealed class Connection(Func<IProxyProcess> create, SystemProxy proxy,
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!session.HasExited) throw new InvalidOperationException("No exited session.");
         if (Now() - connectedAt >= StableAfter) attempts = 0;
-        session.Stop(keepProxy: guard);
-        if (!autoReconnect) return false;
+        bool unchanged = CheckSystemProxy();
+        session.Stop(keepProxy: guard && unchanged);
+        if (!autoReconnect || ProxyChanged) return false;
 
-        while (attempts < MaxAttempts)
+        while (CheckSystemProxy() && attempts < MaxAttempts)
         {
             cancellation.ThrowIfCancellationRequested();
             var delay = TimeSpan.FromSeconds(Math.Min(1 << attempts, 30));
@@ -42,6 +45,7 @@ internal sealed class Connection(Func<IProxyProcess> create, SystemProxy proxy,
             await Delay(delay, cancellation);
             cancellation.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(disposed, this);
+            if (!CheckSystemProxy()) return false;
             if (!await session.Launch(create(), cancellation, retry: true)) continue;
             connectedAt = Now();
             return true;

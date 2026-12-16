@@ -22,32 +22,53 @@ internal sealed class SystemProxy(
         () => store.Delete(FileName))
     { }
 
-    public bool Enable(int port)
+    internal LanProxy Read()
+    {
+        lock (gate) return read();
+    }
+
+    internal bool Matches(ProxySnapshot held)
+    {
+        lock (gate)
+        {
+            if (held.Applied && load() != held) return false;
+            return read() == (held.Applied ? Target(held) : held.Original);
+        }
+    }
+
+    public bool Enable(int port) => TryEnable(port, null)?.Applied
+        ?? throw new InvalidOperationException("Proxy settings changed during activation.");
+
+    // A null result means the user changed settings while the backend was starting.
+    // An unchanged, pre-existing local proxy does not give us ownership.
+    internal ProxySnapshot? TryEnable(int port, LanProxy? expected)
     {
         if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
         lock (gate)
         {
             if (load() != null) throw new InvalidOperationException("Previous proxy settings still need recovery.");
             var original = read();
+            if (expected != null && original != expected) return null;
             if ((original.Flags & Pac) != 0)
                 throw new InvalidOperationException("An automatic proxy script (PAC) is active.");
 
             var snapshot = new ProxySnapshot(original, port, Applied: false);
             var target = Target(snapshot);
-            if (target == original) return false;
+            if (target == original) return snapshot;
             save(snapshot);
             if (read() != original)
             {
                 discard();
-                throw new InvalidOperationException("Proxy settings changed during activation.");
+                return null;
             }
 
             try
             {
                 Apply(target);
                 // Distinguish an interrupted native write from a later manual edit.
-                save(snapshot with { Applied = true });
-                return true;
+                var applied = snapshot with { Applied = true };
+                save(applied);
+                return applied;
             }
             catch (Exception activation)
             {
@@ -61,15 +82,21 @@ internal sealed class SystemProxy(
         }
     }
 
-    public void Restore()
+    public bool Restore() => Restore(null);
+
+    internal bool Restore(ProxySnapshot? expected)
     {
         lock (gate)
         {
-            if (load() is not { } snapshot) return;
+            if (load() is not { } snapshot) return false;
             if (snapshot.Original?.Server == null || snapshot.Original.Server.Contains('\0') ||
                 snapshot.Port is < 1 or > 65535 || (snapshot.Original.Flags & Pac) != 0)
                 throw new InvalidDataException("Invalid proxy recovery data.");
+            // An interrupted restore may have reset Applied before retrying.
+            if (expected != null && (snapshot.Original != expected.Original || snapshot.Port != expected.Port))
+                return false;
             Recover(snapshot);
+            return true;
         }
     }
 

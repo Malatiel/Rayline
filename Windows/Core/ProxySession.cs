@@ -14,9 +14,23 @@ internal sealed class ProxySession(SystemProxy proxy, bool useSystemProxy) : IDi
 {
     public const int Port = 10808;
     private IProxyProcess? process;
-    private bool ownsProxy, disposed;
+    private ProxySnapshot? settings;
+    private bool verified, disposed;
     public bool HasExited => process?.HasExited == true;
-    public bool GuardActive => ownsProxy && process == null;
+    public bool ProxyChanged { get; private set; }
+    public bool GuardActive => verified && settings is { Applied: true } && process == null;
+
+    internal bool CheckSystemProxy()
+    {
+        if (ProxyChanged) return false;
+        if (settings is not { } held) return true;
+        // A read failure invalidates the displayed guard state without treating
+        // the failure itself as a manual change.
+        verified = false;
+        verified = proxy.Matches(held);
+        ProxyChanged = !verified;
+        return verified;
+    }
 
     public static async Task<ProxySession> Start(IProxyProcess process, SystemProxy proxy,
                                                 bool useSystemProxy, CancellationToken cancellation)
@@ -33,6 +47,8 @@ internal sealed class ProxySession(SystemProxy proxy, bool useSystemProxy) : IDi
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (process != null) throw new InvalidOperationException("Proxy process already running.");
+            // Keep the original value across unguarded pauses as well as startup.
+            if (useSystemProxy) settings ??= new(proxy.Read(), Port, Applied: false);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
             try
@@ -51,14 +67,26 @@ internal sealed class ProxySession(SystemProxy proxy, bool useSystemProxy) : IDi
             // Reuse a guarded snapshot across process replacements. Proxy errors
             // must reach the caller even when the backend itself can be retried.
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (useSystemProxy && !ownsProxy) acquired = proxy.Enable(Port);
+            if (!ProxyChanged && settings is { Applied: false } pending)
+            {
+                if (proxy.TryEnable(Port, pending.Original) is { } result)
+                {
+                    settings = result;
+                    acquired = result.Applied;
+                }
+                else ProxyChanged = true;
+            }
+            if (!CheckSystemProxy())
+            {
+                if (retry) return false;
+                throw new InvalidOperationException("Proxy settings changed during startup.");
+            }
             timeout.Token.ThrowIfCancellationRequested();
             if (child.HasExited)
             {
                 if (retry) return false;
                 throw new IOException("Backend exited during startup.");
             }
-            ownsProxy |= acquired;
             process = child;
             return true;
         }
@@ -66,7 +94,7 @@ internal sealed class ProxySession(SystemProxy proxy, bool useSystemProxy) : IDi
         {
             if (process != child)
             {
-                try { if (acquired) proxy.Restore(); }
+                try { if (acquired) Stop(keepProxy: false); }
                 finally { child.Dispose(); }
             }
         }
@@ -78,10 +106,11 @@ internal sealed class ProxySession(SystemProxy proxy, bool useSystemProxy) : IDi
         process = null;
         try
         {
-            if (ownsProxy && !keepProxy)
+            if (settings is { Applied: true } held && !keepProxy)
             {
-                proxy.Restore();
-                ownsProxy = false;
+                verified = false;
+                if (!proxy.Restore(held)) ProxyChanged = true;
+                settings = held with { Applied = false };
             }
         }
         finally { previous?.Dispose(); }

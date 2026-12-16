@@ -12,6 +12,9 @@ internal static class ConnectionTests
         await CancelDuringLaunch();
         await DisposeDuringLaunch();
         await RecoveryFailure();
+        await ExternalChanges();
+        await GuardChanges();
+        await BorrowedProxy();
         await LocalOnly();
     }
 
@@ -140,16 +143,127 @@ internal static class ConnectionTests
 
     private static async Task LocalOnly()
     {
-        var host = new Host { Snapshot = new(Host.Original, ProxySession.Port, true) };
+        var host = new Host { Snapshot = new(Host.Original, ProxySession.Port, true), FailRead = true };
         using (var connection = host.Create(guard: true, system: false))
         {
             await connection.Start(default);
+            Require(connection.CheckSystemProxy(), "Local sessions never query the system proxy.");
             host.Child.HasExited = true;
             Require(await connection.Reconnect((_, _) => Require(!connection.GuardActive, "Local guard"), default),
                 "Local sessions can reconnect.");
         }
         Require(host.Snapshot != null && host.Writes == 0 && host.Child.Disposed,
                 "A local session cannot own another proxy snapshot.");
+    }
+
+    private static async Task ExternalChanges()
+    {
+        var other = new LanProxy(3, "new.example:80");
+        var starting = new Host();
+        starting.OnLaunch = () => starting.Current = other;
+        using (var connection = starting.Create(guard: false))
+        {
+            bool rejected = false;
+            try { await connection.Start(default); }
+            catch (InvalidOperationException) when (connection.ProxyChanged) { rejected = true; }
+            Require(rejected && starting.Child.Disposed && starting.Writes == 0,
+                    "Respect changes while launching the initial process.");
+        }
+
+        foreach (bool guard in new[] { false, true })
+        {
+            var live = new Host();
+            using (var connection = live.Create(guard))
+            {
+                await connection.Start(default);
+                Require(connection.CheckSystemProxy(), "The active system proxy matches.");
+                live.Current = other;
+                live.Child.HasExited = true;
+                Require(!await connection.Reconnect(NoRetry, default) && connection.ProxyChanged,
+                        "A manual replacement before process exit must stop retries.");
+            }
+            Require(live.Current == other && live.Writes == 1 && live.Snapshot == null,
+                    "Disconnect must leave a replacement server intact.");
+
+            foreach (bool duringLaunch in new[] { false, true })
+            {
+                var host = new Host();
+                using (var connection = host.Create(guard))
+                {
+                    await connection.Start(default);
+                    host.Child.HasExited = true;
+                    void Edit() => host.Current = other;
+                    if (duringLaunch) host.OnLaunch = Edit;
+                    bool restarted = await connection.Reconnect((_, _) =>
+                    {
+                        if (!duringLaunch) Edit();
+                    }, default);
+                    Require(!restarted && connection.ProxyChanged && !connection.GuardActive,
+                            "A manual proxy change takes precedence over guard and reconnect.");
+                    Require(host.Launches == (duringLaunch ? 2 : 1) && host.Child.Disposed,
+                            "Stop retries immediately and dispose any pending process.");
+                }
+                Require(host.Current == other && host.Snapshot == null && host.Writes == (guard ? 1 : 2),
+                        "Never claim the replacement server as the next original proxy.");
+            }
+        }
+    }
+
+    private static async Task GuardChanges()
+    {
+        var host = new Host();
+        using var connection = host.Create(guard: true, automatic: false);
+        await connection.Start(default);
+        host.Child.HasExited = true;
+        Require(!await connection.Reconnect(NoRetry, default) && connection.GuardActive, "Paused guard.");
+        host.FailRead = true;
+        Reject<IOException>(() => connection.CheckSystemProxy());
+        Require(!connection.GuardActive && !connection.ProxyChanged, "An unreadable proxy is unverified.");
+        host.FailRead = false;
+        Require(connection.CheckSystemProxy() && connection.GuardActive, "The guard can be verified again.");
+        var active = host.Current;
+        host.Current = active with { Flags = 1 };
+        Require(!connection.CheckSystemProxy() && !connection.GuardActive && connection.ProxyChanged,
+                "Manually disabling the proxy must end guard status.");
+        host.Current = active;
+        Require(!connection.CheckSystemProxy(), "Once lost, guard requires an explicit new session.");
+    }
+
+    private static async Task BorrowedProxy()
+    {
+        var host = new Host { Current = new(3, "http=127.0.0.1:10808;https=127.0.0.1:10808") };
+        using (var connection = host.Create(guard: true, automatic: false))
+        {
+            await connection.Start(default);
+            host.Child.HasExited = true;
+            Require(!await connection.Reconnect(NoRetry, default) && !connection.GuardActive,
+                    "Matching pre-existing proxy settings do not belong to the guard.");
+        }
+        Require(host.Writes == 0 && host.Snapshot == null, "Do not replace pre-existing loopback settings.");
+
+        var replaced = new Host();
+        var foreign = new ProxySnapshot(new(3, "other.example:80"), ProxySession.Port, true);
+        using (var connection = replaced.Create(guard: false))
+        {
+            await connection.Start(default);
+            replaced.Snapshot = foreign;
+            replaced.Child.HasExited = true;
+            Require(!await connection.Reconnect(NoRetry, default) && connection.ProxyChanged,
+                    "Do not reconnect after losing the recovery snapshot.");
+        }
+        Require(replaced.Snapshot == foreign && replaced.Writes == 1, "Keep unrelated recovery data.");
+
+        var guarded = new Host();
+        using (var connection = guarded.Create(guard: true, automatic: false))
+        {
+            await connection.Start(default);
+            guarded.Child.HasExited = true;
+            Require(!await connection.Reconnect(NoRetry, default) && connection.GuardActive, "Hold the guard");
+            guarded.Snapshot = foreign;
+            Require(!connection.CheckSystemProxy() && !connection.GuardActive && connection.ProxyChanged,
+                    "A guard cannot claim to own another recovery snapshot");
+        }
+        Require(guarded.Snapshot == foreign && guarded.Writes == 1, "Do not touch another session's backup");
     }
 
     private static async Task DisposeDuringLaunch()
@@ -176,12 +290,12 @@ internal static class ConnectionTests
         public FakeProcess Child = new(false);
         public TimeSpan Now;
         public int Launches, RemainingFailures, Writes;
-        public bool FailWrite;
+        public bool FailRead, FailWrite;
         public Action? OnLaunch;
 
         public Connection Create(bool guard, bool automatic = true, bool system = true)
         {
-            var proxy = new SystemProxy(() => Current, value =>
+            var proxy = new SystemProxy(() => FailRead ? throw new IOException() : Current, value =>
             {
                 if (FailWrite) throw new IOException();
                 Writes++;
