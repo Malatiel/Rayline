@@ -1,8 +1,9 @@
 # Rayline for Windows
 
-Portable preview for Windows 10/11 x64. When a [release](../../../releases)
-includes Windows, download `rayline-windows-x64.zip` and the matching
-`.sha256` file. [Verify the checksum](../docs/RELEASE_CHECKLIST.md#verify-the-packages),
+Rayline is available as a portable preview for Windows 10/11 x64 starting with v1.3.0.
+Download [rayline-windows-x64.zip](https://github.com/Malatiel/rayline-macos/releases/latest/download/rayline-windows-x64.zip)
+and its [SHA-256 checksum](https://github.com/Malatiel/rayline-macos/releases/latest/download/rayline-windows-x64.zip.sha256).
+[Verify the checksum](../docs/RELEASE_CHECKLIST.md#verify-the-packages),
 extract the **entire** ZIP into a private folder and open `Rayline.exe`.
 The .NET 10 Desktop Runtime is included. This package has no installer or
 Windows code signature. Compare the release source and checksum before use.

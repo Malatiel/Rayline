@@ -4,21 +4,23 @@
 
 # Rayline
 
+[![macOS 13+ for Apple Silicon and Intel](https://img.shields.io/badge/macOS_13%2B-Apple_Silicon_%C2%B7_Intel-434B56)](#quick-start-pre-built)
+[![Windows 10/11 x64 preview](https://img.shields.io/badge/Windows_10%2F11-x64_preview-0078D4)](Windows/README.md#setup)
+
 Rayline is a desktop proxy client for macOS and Windows. Both versions use
 [sing-box](https://github.com/SagerNet/sing-box) for **VLESS**, **VMess**,
 **Shadowsocks** and **Trojan**.
 
 ## Download
 
-Open [Releases](../../releases) and choose the ZIP for your computer and
-its matching `.sha256` file. The [release workflow](docs/RELEASE_CHECKLIST.md)
-groups all three builds under one version. Older releases may only include macOS.
+Choose your ZIP from the [latest stable release](https://github.com/Malatiel/rayline-macos/releases/latest)
+and [verify its SHA-256 checksum](docs/RELEASE_CHECKLIST.md#verify-the-packages) before extracting it.
 
-| Platform | Archive | Getting started |
-|---|---|---|
-| macOS 13+ · Apple Silicon | `rayline-macos-arm64.zip` | [Mac setup](#quick-start-pre-built) |
-| macOS 13+ · Intel | `rayline-macos-x86_64.zip` | [Mac setup](#quick-start-pre-built) |
-| Windows 10/11 · x64 preview | `rayline-windows-x64.zip` | [Windows setup](Windows/README.md#setup) |
+| Platform | Download | Checksum | Getting started |
+|---|---|---|---|
+| macOS 13+ · Apple Silicon | [rayline-macos-arm64.zip](https://github.com/Malatiel/rayline-macos/releases/latest/download/rayline-macos-arm64.zip) | [SHA-256](https://github.com/Malatiel/rayline-macos/releases/latest/download/rayline-macos-arm64.zip.sha256) | [Mac setup](#quick-start-pre-built) |
+| macOS 13+ · Intel | [rayline-macos-x86_64.zip](https://github.com/Malatiel/rayline-macos/releases/latest/download/rayline-macos-x86_64.zip) | [SHA-256](https://github.com/Malatiel/rayline-macos/releases/latest/download/rayline-macos-x86_64.zip.sha256) | [Mac setup](#quick-start-pre-built) |
+| Windows 10/11 · x64 preview | [rayline-windows-x64.zip](https://github.com/Malatiel/rayline-macos/releases/latest/download/rayline-windows-x64.zip) | [SHA-256](https://github.com/Malatiel/rayline-macos/releases/latest/download/rayline-windows-x64.zip.sha256) | [Windows setup](Windows/README.md#setup) |
 
 The Mac app bundles sing-box. On Windows, extract the **entire** portable
 ZIP, open `Rayline.exe` and download the verified sing-box build from the
