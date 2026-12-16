@@ -55,7 +55,7 @@ jobs:
 
   macos:
     name: Test Swift and build macOS for Apple Silicon and Intel
-    runs-on: macos-26
+    runs-on: macos-26-intel
     needs: prepare
 
     env:
