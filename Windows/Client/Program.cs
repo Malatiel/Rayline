@@ -42,7 +42,7 @@ internal static class Program
                 using var window = new MainWindow(store, proxy, folder);
                 Application.Run(window);
             }
-            finally { proxy.Restore(); }
+            finally { proxy.RestoreOnExit(); }
         }
         catch (Exception ex) when (IsClientError(ex))
         {

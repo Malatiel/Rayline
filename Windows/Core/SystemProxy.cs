@@ -14,6 +14,7 @@ internal sealed class SystemProxy(
     private const string FileName = "proxy-state.dat";
     private const uint Manual = 2, Pac = 4;
     private readonly Lock gate = new();
+    private ProxySnapshot? pending;
 
     public SystemProxy(ProtectedStore store) : this(
         WinInet.Read, WinInet.Write, WinInet.Refresh,
@@ -56,9 +57,11 @@ internal sealed class SystemProxy(
             var target = Target(snapshot);
             if (target == original) return snapshot;
             save(snapshot);
+            pending = snapshot;
             if (read() != original)
             {
                 discard();
+                pending = null;
                 return null;
             }
 
@@ -84,17 +87,27 @@ internal sealed class SystemProxy(
 
     public bool Restore() => Restore(null);
 
+    // Startup and explicit recovery may claim a saved snapshot from a previous
+    // run. Exit only retries an unfinished change made by this instance.
+    public bool RestoreOnExit()
+    {
+        lock (gate) return pending != null && Restore(pending);
+    }
+
     internal bool Restore(ProxySnapshot? expected)
     {
         lock (gate)
         {
-            if (load() is not { } snapshot) return false;
+            // An interrupted restore may have reset Applied before retrying.
+            if (load() is not { } snapshot ||
+                expected != null && (snapshot.Original != expected.Original || snapshot.Port != expected.Port))
+            {
+                pending = null;
+                return false;
+            }
             if (snapshot.Original?.Server == null || snapshot.Original.Server.Contains('\0') ||
                 snapshot.Port is < 1 or > 65535 || (snapshot.Original.Flags & Pac) != 0)
                 throw new InvalidDataException("Invalid proxy recovery data.");
-            // An interrupted restore may have reset Applied before retrying.
-            if (expected != null && (snapshot.Original != expected.Original || snapshot.Port != expected.Port))
-                return false;
             Recover(snapshot);
             return true;
         }
@@ -134,6 +147,7 @@ internal sealed class SystemProxy(
         }
         else if (current == original) refresh(); // A prior attempt may have failed during notification.
         discard();
+        pending = null;
     }
 
     private static LanProxy Target(ProxySnapshot snapshot)

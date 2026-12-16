@@ -108,6 +108,8 @@ internal static class SystemProxyTests
         retry.Client().Restore();
         Require(retry.Current == initial && retry.Snapshot == null, "Recovery must be retryable.");
 
+        CheckExitRecovery();
+
         var local = new Fake { Snapshot = new(initial, Port, true) };
         var child = new FakeProcess();
         using (await ProxySession.Start(child, local.Client(), false, default))
@@ -132,6 +134,32 @@ internal static class SystemProxyTests
         }
         catch (OperationCanceledException) { }
         Require(starting.Disposed && pending.Snapshot == null && pending.Current == initial, "Cancellation rollback.");
+    }
+
+    private static void CheckExitRecovery()
+    {
+        var foreign = new ProxySnapshot(new(3, "other.example:80"), Port, true);
+        var replaced = new Fake();
+        var proxy = replaced.Client();
+        proxy.Enable(Port);
+        replaced.Snapshot = foreign;
+        Require(!proxy.RestoreOnExit() && replaced.Snapshot == foreign && replaced.Writes == 1,
+            "The application exit handler cannot apply a replacement snapshot.");
+
+        var pending = new Fake();
+        var owner = pending.Client();
+        var original = pending.Current;
+        owner.Enable(Port);
+        pending.OnWrite = _ => throw new IOException();
+        Reject<IOException>(() => owner.Restore());
+        pending.OnWrite = null;
+        Require(owner.RestoreOnExit() && pending.Snapshot == null && pending.Current == original,
+            "Exit can retry a failed restore of this session.");
+        pending.Snapshot = new(original, Port, true);
+        Require(!owner.RestoreOnExit() && pending.Snapshot != null,
+            "A completed restore releases the exit handler's claim.");
+        Require(!pending.Client().RestoreOnExit() && pending.Snapshot != null,
+            "A local-only session must not claim any snapshot at exit.");
     }
 
     private sealed class FakeProcess : IProxyProcess
