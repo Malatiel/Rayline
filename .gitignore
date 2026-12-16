@@ -5,6 +5,10 @@ build/
 *.o
 *.a
 *.dylib
+/Windows/**/bin/
+/Windows/**/obj/
+/Windows/.vs/
+/Windows/artifacts/
 
 # ── Generated app bundle ──────────────────────────────────────────────────────
 # Built by App/build.sh / CI — not source, contains downloaded sing-box binary

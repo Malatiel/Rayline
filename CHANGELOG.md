@@ -10,7 +10,22 @@ This project uses semantic versioning where possible:
 
 ## Unreleased
 
-No unreleased changes yet.
+### Added
+
+- Windows x64 source preview with encrypted profiles, HTTPS subscriptions,
+  tray controls, TCP latency checks and optional Windows proxy management.
+- Shared parser examples and an offline Windows CI job.
+
+### Fixed on macOS
+
+- Reject empty credentials and unsupported security modes, recognize mixed-case
+  TLS, preserve gRPC service names and enable uTLS for REALITY without a fingerprint.
+- Bound subscription downloads while reading, prevent overlapping refreshes
+  and redact HTTP(S) URLs from diagnostics.
+- Replace private files atomically, verify sing-box extraction before replacing
+  an existing binary and restrict cleanup to matching orphan processes.
+- Save proxy settings before changing them, retain recovery data on failure
+  and wait for pending changes on disconnect and quit.
 
 ## 1.2.2 - 2026-12-14
 

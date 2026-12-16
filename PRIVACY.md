@@ -1,9 +1,24 @@
 # Privacy
 
-Rayline is designed as a local macOS application. It does not include analytics,
+Rayline runs locally on macOS and Windows. It does not include analytics,
 telemetry, crash reporting, advertising SDKs, or a remote account system.
 
-## Data Stored Locally
+## Windows preview
+
+The Windows app uses `%LOCALAPPDATA%\Rayline`. Current-user DPAPI protects
+`profiles.dat` (links, names, subscription URLs, selected profile and backend
+path/hash) and `proxy-state.dat` (temporary recovery state). A separate
+`session.lock` prevents two instances from editing the same state. Applications
+running as the same user may still decrypt the files. Configuration is sent to
+sing-box over a pipe. The client discards backend output.
+
+Only explicit actions read or write clipboard links, fetch HTTPS subscriptions
+or probe server latency. TCP probes go directly to the displayed servers.
+The local proxy is unauthenticated and reachable by other processes on the
+machine. Disconnect and quit before removing the data directory. Keep the
+recovery file until the Windows proxy settings have been restored.
+
+## macOS data stored locally
 
 Rayline may store the following data on your Mac:
 
@@ -21,12 +36,15 @@ Profiles, subscription URLs, and generated config files may contain proxy
 credentials or account tokens. These files are intended to be written with
 owner-only permissions.
 
-## Network Access
+## macOS network access
 
 Rayline connects to:
 
 - the proxy server configured by the user;
-- HTTP(S) subscription URLs saved by the user when manually refreshing them;
+- HTTP(S) subscriptions on manual refresh and by default when due, plus TCP
+  checks of servers returned by the provider;
+- the connection-check and optional failover destinations described in
+  [outgoing requests](docs/KNOWN_LIMITATIONS.md#outgoing-requests-you-should-know-about);
 - GitHub releases when downloading the pinned sing-box archive;
 - local macOS system tools used to read and update SOCKS proxy settings.
 
@@ -49,7 +67,7 @@ local filesystem paths before writing the file with owner-only permissions.
 Rayline can copy proxy links or logs only after an explicit user action. Copied
 content may contain credentials.
 
-## Uninstalling Local Data
+## Removing macOS data
 
 Quit Rayline, disconnect first if needed, then remove local app data:
 

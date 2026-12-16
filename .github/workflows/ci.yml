@@ -16,6 +16,19 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  windows:
+    name: Windows client and offline core tests
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compile the Windows client
+        run: dotnet build Windows/Client -c Release
+      - name: Run isolated tests
+        run: dotnet run --project Windows/Tests -c Release
+
   privacy:
     name: Privacy scan
     runs-on: macos-15

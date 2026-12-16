@@ -3,10 +3,12 @@
 This document describes current limitations honestly so users can decide
 whether Rayline fits their needs.
 
-## Release Status
+## Platform status
 
-- `v1.1.0-rc.1` is intended as a pre-release candidate.
-- Expect rough edges and report issues with redacted diagnostics only.
+- The [Windows preview](../Windows/README.md) is source-only. It uses a local
+  HTTP/SOCKS5 endpoint and optionally changes the user's Windows LAN proxy.
+  Windows does not yet include all macOS features.
+- The rest of this document describes macOS.
 - Stable release readiness depends on successful CI, artifact verification, and
   manual GUI verification.
 
@@ -35,6 +37,10 @@ This is the most important limitation to understand before relying on Rayline.
   first place, because that traffic never went through the proxy.
 - If your threat model requires that *all* traffic from the machine is covered,
   Rayline in its current form does not meet it.
+- If an existing SOCKS proxy uses authentication or its settings cannot be
+  read reliably, Rayline refuses to overwrite it. macOS does not provide the
+  stored password to the recovery code. For a service with no previous
+  endpoint, recovery switches SOCKS off. The inactive address may remain.
 
 ## macOS Signing And Notarization
 
@@ -72,7 +78,7 @@ This is the most important limitation to understand before relying on Rayline.
 
 - Subscription URLs may contain account tokens and should be treated as
   secrets.
-- Refresh is manual.
+- Refresh can be manual or scheduled. Scheduled refresh is enabled by default.
 - Empty or fully invalid subscription refreshes fail safely without deleting
   existing profiles from that subscription.
 - Rayline keeps the provider order from the subscription rather than sorting

@@ -6,8 +6,9 @@ Thanks for helping make Rayline safer and more useful.
 
 - Do not commit real proxy links, credentials, private keys, Apple signing
   certificates, personal logs, or machine-specific paths.
-- Keep tests in the same style as the existing Swift XCTest files.
-- The main app is SwiftUI plus sing-box. Native protocol experiments are kept
+- Use XCTest for macOS and the package-free test runner for Windows. Put
+  cross-platform parser examples in `Tests/shared_test_cases.json`.
+- Both clients use sing-box. Native protocol experiments are kept
   outside `main`; do not add them back without a separate threat model,
   benchmarks, and review plan.
 - Security-sensitive changes should be small, reviewable, and documented.
@@ -20,6 +21,14 @@ Run Swift tests:
 
 ```bash
 swift test
+```
+
+On Windows x64, use the .NET 10 SDK. These commands compile the client and
+exercise only its core with synthetic data.
+
+```powershell
+dotnet build Windows/Client -c Release
+dotnet run --project Windows/Tests -c Release
 ```
 
 Before opening a pull request, also scan the diff for personal data:
@@ -35,7 +44,7 @@ guidance. Review any reported match before pushing.
 ## Pull Request Checklist
 
 - tests added or updated for behavior changes;
-- `swift test` passes;
+- the applicable platform builds and tests pass;
 - no real credentials, logs, certificates, or personal paths are committed;
 - README, SECURITY, or PRIVACY docs updated when behavior changes.
 

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+    <InternalsVisibleTo Include="Rayline" />
+    <InternalsVisibleTo Include="Rayline.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,17 +1,20 @@
 # Rayline
 
-A lightweight macOS proxy client for **VLESS**, **VMess**, **Shadowsocks**, and **Trojan** protocols.
-Connects via [sing-box](https://github.com/SagerNet/sing-box) and sets the system SOCKS5 proxy automatically.
+Native desktop proxy clients for **VLESS**, **VMess**, **Shadowsocks**, and **Trojan**.
+Both use [sing-box](https://github.com/SagerNet/sing-box) for the network protocols.
 
-> **Scope:** Rayline is not a system-wide VPN and does not create a TUN interface.
-> It routes traffic by setting the macOS system SOCKS5 proxy, so only applications
-> that honour that setting are covered — others connect directly. See
+| Platform | Client | Getting started |
+|---|---|---|
+| macOS 13+, Apple Silicon and Intel | SwiftUI menu bar app | [Release builds](../../releases/latest) or [build from source](#build-from-source) |
+| Windows 10/11 x64 | C# / .NET 10, Windows Forms | [Windows preview and build instructions](Windows/README.md) |
+
+> **Scope:** Neither client creates a TUN interface. Only proxy-aware applications
+> are covered. macOS sets the system SOCKS5 proxy. Windows defaults to a local
+> HTTP/SOCKS5 listener with optional Windows HTTP/HTTPS proxy integration. See
 > [Traffic Coverage](docs/KNOWN_LIMITATIONS.md#traffic-coverage) before relying on it.
 
-Rayline's main app is intentionally a native macOS UI around sing-box, not a
-self-written protocol engine. Native protocol experiments, if any, are kept out
-of the production runtime path until they have their own review and release
-criteria.
+The release archives and the instructions below cover macOS. For the Windows
+client, see [Windows/README.md](Windows/README.md).
 
 ![macOS 13+](https://img.shields.io/badge/macOS-13%2B-blue)
 ![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-supported-green)
@@ -19,11 +22,11 @@ criteria.
 
 ---
 
-## Features
+## macOS features
 
 - **Multiple profiles** — save, rename, delete, and switch between proxy profiles (stored locally in `~/.rayline/profiles.json` with `0600` permissions)
 - **Bulk import** — paste multiple proxy links, import base64 subscription bodies, or decode a QR image from the clipboard
-- **Persistent subscriptions** — save HTTP(S) subscription sources, refresh them manually, keep provider order, and keep imported profiles labeled by source
+- **Persistent subscriptions** — refresh manually or on a schedule, keep provider order and label imported profiles by source
 - **Subscription reconciliation** — refresh updates renamed profiles, removes stale profiles from that subscription, and fails safely when a subscription returns no valid profiles
 - **Export / copy link** — reconstruct a shareable proxy URL from any saved profile
 - **Auto-connect** — optionally reconnect to the active profile on app launch
@@ -107,7 +110,7 @@ SING_BOX_BINARY=/path/to/sing-box bash build.sh
 swift test
 ```
 
-Pull requests are expected to keep Swift tests green. See
+Windows tests read the same parser fixtures as the Swift suite. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for local checks and privacy review steps.
 For release steps, see [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
 For release-candidate checks, see
@@ -164,7 +167,12 @@ Rayline/
 │   ├── ProxyParserTests.swift  # Parser, Codable, and toURL round-trip tests
 │   ├── SubscriptionManagerTests.swift # Subscription refresh and latency tests
 │   ├── ProfileManagerTests.swift # Profile persistence and permissions tests
-│   └── shared_test_cases.json  # Parser fixtures
+│   └── shared_test_cases.json  # Shared Swift and C# parser fixtures
+│
+├── Windows/
+│   ├── Client/                 # WinForms application and tray
+│   ├── Core/                   # Profiles, sing-box, storage and WinINet
+│   └── Tests/                  # Offline tests without a client process
 │
 └── .github/workflows/release.yml  # CI: builds app and publishes releases
 ```

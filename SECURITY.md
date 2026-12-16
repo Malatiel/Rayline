@@ -1,6 +1,6 @@
 # Security Policy
 
-Rayline is a local macOS proxy/VPN client. It handles proxy credentials, generated
+Rayline is a desktop proxy client for macOS and Windows. It handles proxy credentials, generated
 sing-box configuration files, system proxy settings, and network traffic routing.
 Please treat security reports as sensitive.
 
@@ -20,7 +20,7 @@ share only the minimum information needed to establish a private channel.
 Useful report details:
 
 - affected Rayline version or commit;
-- macOS version and CPU architecture;
+- operating system version and CPU architecture;
 - whether sing-box was bundled, downloaded by Rayline, or selected manually;
 - reproduction steps with test credentials only;
 - expected and actual impact.
@@ -32,17 +32,21 @@ personal network names, or logs containing credentials.
 
 Rayline aims to:
 
-- store local profiles and generated sing-box config files with owner-only
-  permissions;
+- use owner-only files on macOS and current-user DPAPI encryption on Windows;
 - avoid shell execution for user-controlled command arguments;
 - verify downloaded sing-box archives against pinned SHA256 checksums;
-- restore previous macOS SOCKS proxy settings when disconnecting.
+- restore previous macOS SOCKS or optional Windows HTTP/HTTPS settings on disconnect.
+
+On Windows, the user selects a trusted local sing-box executable. Rayline
+checks its SHA-256 against the selection before each launch. This detects a
+change after selection. Verify the original download independently. See
+[Windows setup and limitations](Windows/README.md).
 
 Rayline does not claim to provide anonymity guarantees, censorship-resistance
 guarantees, malware protection, or audited cryptographic implementations.
 
 ## Dependency Updates
 
-The bundled/downloaded sing-box version is pinned in both `App/build.sh` and
+The macOS bundled/downloaded sing-box version is pinned in both `App/build.sh` and
 `App/VPNManager.swift`. Updating sing-box requires updating the version, release
 tag, SHA256 checksums, and compatibility tests for generated configuration.

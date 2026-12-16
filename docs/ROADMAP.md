@@ -4,15 +4,17 @@ This roadmap fixes the product direction for the main Rayline application.
 
 ## Product Direction
 
-Rayline is a lightweight macOS client built around a SwiftUI menu bar app and the
-sing-box runtime.
+Rayline has a SwiftUI menu bar client for macOS and a
+[Windows Forms preview](../Windows/README.md). Both use the sing-box runtime
+and test their parsers against shared examples. Platform-specific storage,
+process ownership and proxy integration stay in their respective clients.
 
 The main product goal is not to replace sing-box with a self-written protocol
 engine. The goal is to provide a small, trustworthy, native-feeling macOS client
 with good profile management, safe diagnostics, reliable proxy cleanup, and a
 clear release process.
 
-## Current Production Architecture
+## Current macOS Production Architecture
 
 - SwiftUI owns the macOS user interface, settings, profiles, diagnostics, and
   system integration.
