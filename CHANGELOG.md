@@ -21,6 +21,16 @@ This project uses semantic versioning where possible:
 - Shared parser examples, locked Windows dependencies and isolated tests.
 - One release workflow for two macOS ZIPs and a portable Windows x64 ZIP,
   each with a separate SHA-256 checksum.
+- Windows import preview, one-time connections, named subscription filters,
+  refresh history, persistent latency results and live filtered diagnostics.
+
+### Fixed on Windows
+
+- Respect external proxy changes during startup, active sessions and retries.
+  Keep recovery available after a failed startup restore.
+- Preserve profile selection and other TCP results when testing a filtered list.
+- Rebuild links with local names and supported settings. Handle legacy
+  Shadowsocks escapes and empty transport paths.
 
 ### Fixed on macOS
 

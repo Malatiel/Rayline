@@ -6,18 +6,22 @@ telemetry, crash reporting, advertising SDKs, or a remote account system.
 ## Windows preview
 
 The Windows app uses `%LOCALAPPDATA%\Rayline`. Current-user DPAPI protects
-`profiles.dat` (links, names, subscription URLs, refresh times, profile IDs
-and backend paths and hashes), `settings.dat` (preferences) and
+`profiles.dat` (links, names, subscription URLs, refresh times, counts and
+failure categories, TCP results, profile IDs, backend paths and hashes),
+`settings.dat` (preferences) and
 `proxy-state.dat` (temporary recovery state). A separate
 `session.lock` prevents two instances from editing the same state. Applications
 running as the same user may still decrypt the files. Configuration is sent to
 sing-box over a pipe. The client discards backend output.
 
 Clipboard access and QR image import require user action. QR decoding is
-local. Only confirmed subscription URLs are fetched. Enabling scheduled
+local. **Connect once** keeps the draft out of the saved profile catalog.
+Only confirmed subscription URLs are fetched. Confirmation stores the URL
+even if the first request fails. Enabling scheduled
 updates permits later requests to saved sources in the background. Direct
 TCP tests expose the source IP to the tested servers, including automatic
-measurements when enabled. Optional tunnel verification sends a HEAD request
+measurements when enabled. Testing every server after refresh is a separate
+opt-in. Optional tunnel verification sends a HEAD request
 to `https://example.com/` through the local SOCKS5 proxy. Failover permits
 sing-box to request `https://www.gstatic.com/generate_204` through each
 server in the selected subscription. It can select any of those servers.
@@ -28,8 +32,9 @@ the selection leaves the files in place. Enabling launch at sign-in puts
 the executable path in the current user's Windows Run key. Disable this
 option before moving or removing the application. Notifications use
 fixed messages. The Windows event log holds up to 300 timestamped events
-in memory. A diagnostic export writes the version, settings flags and
-events at the selected severity to a new text file you choose.
+in memory. A diagnostic export writes the version, settings, session flags,
+protocol, transport, security mode and visible events to a new text file
+you choose. It excludes search text, profile names, endpoints and raw errors.
 
 The local proxy is unauthenticated and reachable by other processes on the
 machine. Disconnect and quit before removing the data directory. Keep the

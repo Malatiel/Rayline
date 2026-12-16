@@ -30,18 +30,26 @@ internal sealed record ProxyProfile
     public bool AllowInsecure { get; private init; }
 
     public override string ToString() => nameof(ProxyProfile);
+    public string Endpoint => Server.Contains(':') ? $"[{Server}]:{Port}" : $"{Server}:{Port}";
 
     // Record equality then compares only the parsed connection settings,
     // including VMess fields normally hidden inside the Base64 payload.
     public ProxyProfile Connection => this with { Link = "", Name = "" };
 
     // A broken subscription must never replace a saved set with a partial result.
-    public static IReadOnlyList<ProxyProfile> Import(string text)
+    public static IReadOnlyList<ProxyProfile> Import(string text) => Import(text, out _);
+
+    internal static string Expand(string text)
     {
         CheckSize(text);
-        if (!text.Contains("://", StringComparison.Ordinal)) text = DecodeBase64(text);
-        string[] links = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return text.Contains("://", StringComparison.Ordinal) ? text : DecodeBase64(text);
+    }
+
+    internal static IReadOnlyList<ProxyProfile> Import(string text, out int count)
+    {
+        string[] links = Expand(text).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (links.Length == 0) throw Invalid();
+        count = links.Length;
         return links.Distinct(StringComparer.Ordinal).Select(Parse).ToArray();
     }
 
@@ -71,6 +79,77 @@ internal sealed record ProxyProfile
         return profile with { Link = link, Name = string.IsNullOrWhiteSpace(name) ? profile.Server : name };
     }
 
+    // Keep the original link for storage. Only known settings and the current
+    // display name belong in a shared link, never extra provider parameters.
+    public string ToLink(string? alias = null)
+    {
+        string name = string.IsNullOrWhiteSpace(alias) ? Name : alias;
+        if (name.Any(char.IsControl)) throw Invalid();
+        string result;
+        if (Protocol == "vmess")
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                v = "2",
+                ps = name,
+                add = Server,
+                port = Port.ToString(CultureInfo.InvariantCulture),
+                id = Credential,
+                aid = "0",
+                net = Network,
+                type = "none",
+                host = Host,
+                path = Path,
+                tls = Security == "none" ? "" : Security,
+                sni = Sni,
+                fp = Fingerprint
+            });
+            result = "vmess://" + Convert.ToBase64String(payload);
+        }
+        else
+        {
+            string host = Server.Contains(':') ? $"[{Server}]" : Server;
+            string endpoint = host + ":" + Port.ToString(CultureInfo.InvariantCulture);
+            if (Protocol == "shadowsocks")
+            {
+                string user = Convert.ToBase64String(Utf8.GetBytes($"{Method}:{Credential}"))
+                    .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                result = $"ss://{user}@{endpoint}";
+            }
+            else
+            {
+                result = $"{Protocol}://{Uri.EscapeDataString(Credential)}@{endpoint}?{Query()}";
+            }
+            result += "#" + Uri.EscapeDataString(name);
+        }
+        CheckSize(result);
+        return result;
+    }
+
+    private string Query()
+    {
+        var fields = new List<string> { "security=" + Security, "type=" + Network };
+        void Add(string key, string value)
+        {
+            if (value != "") fields.Add(key + "=" + Uri.EscapeDataString(value));
+        }
+        Add("sni", Sni);
+        Add("host", Host);
+        if (Path != "/") Add(Network == "grpc" ? "serviceName" : "path", Path);
+        Add("fp", Fingerprint);
+        if (AllowInsecure) fields.Add("allowInsecure=1");
+        if (Protocol == "vless")
+        {
+            fields.Add("encryption=none");
+            Add("pbk", PublicKey);
+            Add("sid", ShortId);
+            // An explicitly empty flow disables the TCP Reality default.
+            if (Flow != "" || Security == "reality" && Network == "tcp")
+                fields.Add("flow=" + Uri.EscapeDataString(Flow));
+        }
+        return string.Join('&', fields);
+    }
+
     private static ProxyProfile ParseAuthority(string scheme, string body)
     {
         string[] parts = body.Split('?', 2);
@@ -85,7 +164,8 @@ internal sealed record ProxyProfile
         }
 
         bool legacy = scheme == "ss" && !parts[0].Contains('@');
-        string authority = legacy ? DecodeBase64(parts[0]) : parts[0];
+        string authority = legacy ? Decode(parts[0]) : parts[0];
+        if (legacy && !authority.Contains('@')) authority = DecodeBase64(authority);
         int at = authority.LastIndexOf('@');
         int colon = authority.LastIndexOf(':');
         if (at <= 0 || colon <= at + 1 || authority.Any(char.IsControl) ||
@@ -118,6 +198,9 @@ internal sealed record ProxyProfile
         string network = Value("type", "tcp").ToLowerInvariant();
         string security = Value("security", scheme == "trojan" ? "tls" : "none").ToLowerInvariant();
         if (Value("encryption", "none") != "none") throw Invalid();
+        string path = network == "grpc" ? Value("serviceName") : "";
+        if (path == "") path = Value("path");
+        string defaultFlow = security == "reality" && network == "tcp" ? "xtls-rprx-vision" : "";
         return new ProxyProfile
         {
             Protocol = scheme,
@@ -128,11 +211,11 @@ internal sealed record ProxyProfile
             Network = network,
             Sni = Value("sni"),
             Host = Value("host"),
-            Path = network == "grpc" ? Value("serviceName", Value("path", "/")) : Value("path", "/"),
+            Path = path == "" ? "/" : path,
             Fingerprint = Value("fp"),
-            PublicKey = Value("pbk"),
-            ShortId = Value("sid"),
-            Flow = Value("flow", security == "reality" && network == "tcp" ? "xtls-rprx-vision" : ""),
+            PublicKey = scheme == "vless" ? Value("pbk") : "",
+            ShortId = scheme == "vless" ? Value("sid") : "",
+            Flow = scheme == "vless" ? Value("flow", defaultFlow) : "",
             AllowInsecure = Value("allowInsecure").ToLowerInvariant() is "true" or "1"
         };
     }
@@ -175,6 +258,7 @@ internal sealed record ProxyProfile
     }
 
     private static int ParsePort(string text) =>
+        text.All(char.IsAsciiDigit) &&
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int port) && port is >= 1 and <= 65535
             ? port : throw Invalid();
 

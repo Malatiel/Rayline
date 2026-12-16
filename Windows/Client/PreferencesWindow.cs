@@ -26,7 +26,7 @@ internal sealed class PreferencesWindow : Form
         }
     }
 
-    public PreferencesWindow(Preferences settings)
+    public PreferencesWindow(Preferences settings, bool inSession)
     {
         Value = settings;
         Text = T("Настройки Rayline", "Rayline settings");
@@ -133,7 +133,18 @@ internal sealed class PreferencesWindow : Form
         var latency = Option(T("Автоматически измерять задержку TCP", "Measure TCP latency automatically"), settings.AutoLatency);
         Note(T("Замеры открывают прямые TCP-соединения с серверами профилей.",
                "Measurements open direct TCP connections to profile servers."));
+        var probeOnRefresh = Option(T("Проверять TCP при обновлении подписки", "Test TCP on subscription refresh"),
+                                    settings.ProbeOnRefresh);
+        Note(T("Все серверы обновляемой подписки увидят ваш IP, в том числе при фоновом обновлении.",
+               "Every server in the source will see your IP, including during background refresh."));
         var notifications = Option(T("Показывать уведомления Windows", "Show Windows notifications"), settings.Notifications);
+        if (inSession)
+        {
+            connect.Enabled = proxy.Enabled = reconnect.Enabled = guard.Enabled = failover.Enabled = false;
+            verify.Enabled = latency.Enabled = false;
+            Note(T("Отключитесь для изменения параметров текущего подключения.",
+                   "Disconnect to edit the current connection options."));
+        }
 
         var cancel = new Button { AutoSize = true, Text = T("Отмена", "Cancel"), DialogResult = DialogResult.Cancel };
         var save = new Button { AutoSize = true, Text = T("Сохранить", "Save"), Padding = new(10, 0, 10, 0) };
@@ -165,6 +176,7 @@ internal sealed class PreferencesWindow : Form
                 VerifyTunnel = verify.Checked,
                 AutoRefresh = updates.Checked,
                 AutoLatency = latency.Checked,
+                ProbeOnRefresh = probeOnRefresh.Checked,
                 Notifications = notifications.Checked
             };
             DialogResult = DialogResult.OK;

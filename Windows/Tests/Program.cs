@@ -12,6 +12,7 @@ internal static class Program
         await BackendDownloadTests.Run();
         PreferencesTests.Run();
         RefreshTests.Run();
+        await ImportTests.Run();
         Console.WriteLine("Backend verification, preferences and diagnostics passed.");
         QrTests.Run();
         Console.WriteLine("QR import passed.");

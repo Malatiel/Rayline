@@ -9,6 +9,7 @@ internal static class ParserTests
     public static void Run()
     {
         SharedCases();
+        ExportLinks();
         BulkImport();
         InvalidInputs();
         GeneratedConfig();
@@ -31,6 +32,8 @@ internal static class ParserTests
 
             var p = ProxyProfile.Parse(link);
             Require(p.Link == link, name);
+            var copy = ProxyProfile.Parse(p.ToLink());
+            Require(copy.Name == p.Name && copy.Connection == p.Connection, name + "/export");
             var actual = JsonSerializer.SerializeToElement(new
             {
                 valid = true,
@@ -53,6 +56,37 @@ internal static class ParserTests
             foreach (var field in expected.EnumerateObject())
                 Require(JsonElement.DeepEquals(field.Value, actual.GetProperty(field.Name)), name + "/" + field.Name);
         }
+    }
+
+    private static void ExportLinks()
+    {
+        const string alias = "Сервер #1 ?=&% /+";
+        const string vmess = """{"id":"sample","add":"example.org","port":443,"tls":"tls","net":"h2","host":"cdn.example.org","path":"/a?b=c","sni":"example.org","fp":"chrome","extra":"private"}""";
+        foreach (var link in new[]
+        {
+            "vmess://" + Base64(vmess) + "#Original",
+            "ss://" + Base64("aes-256-gcm:a:b@c+/=[2]@[2001:db8::1]:8388") + "#Original",
+            "trojan://p%40ss%3A%23+%2520@[2001:db8::1]:443?type=ws&path=%2Fa%3Fb%3D%26" +
+                "&host=example.org&allowInsecure=true&extra=private&sid=private&pbk=private&flow=private#Original",
+            "vless://u%40id@example.org:443?security=reality&pbk=sample&sid=00&flow=&fp=chrome&sni=cdn.example.org#Original",
+            "vless://id@example.org:443?security=tls&type=grpc&serviceName=a%2Fb%3Dc%26d&extra=private#Original"
+        })
+        {
+            var profile = ProxyProfile.Parse(link);
+            string exported = profile.ToLink(alias);
+            var copy = ProxyProfile.Parse(exported);
+            Require(copy.Name == alias && copy.Connection == profile.Connection, "renamed link round trip");
+            Require(profile.Name == "Original" && profile.Link == link, "export leaves original profile intact");
+            string payload = profile.Protocol == "vmess"
+                ? Encoding.UTF8.GetString(Convert.FromBase64String(exported["vmess://".Length..]))
+                : exported;
+            Require(!payload.Contains("private") && !payload.Contains("Original"), "only export connection fields");
+            if (profile.Network == "grpc") Require(exported.Contains("serviceName="), "export gRPC service");
+            Reject(() => profile.ToLink("sample\nalias"), "control in alias");
+        }
+        var ss = ProxyProfile.Parse("ss://aes-128-gcm%3Aa%3Ab%40c%40example.org%3A8388");
+        Require(ss.Credential == "a:b@c" && ProxyProfile.Parse(ss.ToLink()).Connection == ss.Connection,
+            "percent-encoded legacy Shadowsocks to SIP002");
     }
 
     private static void BulkImport()
@@ -84,11 +118,16 @@ internal static class ParserTests
             "vless://sample@example.org:0", "vless://sample@example.org:65536",
             "vless://sample@[::1:443", "vless://sample@example.org:443?security=reality",
             "vless://sample@example.org:443?security=malformed",
+            "vless://sample@example.org:443?security=",
+            "vless://sample@example.org:443?encryption=unsupported",
             "vless://sample@example.org:443?security=tls&Security=none",
             "trojan://sample@one.example:443@two.example:443",
             "ss://" + Base64("aes-128-gcm:sample@example.org:443\0"),
+            "ss://aes-128-gcm%3Asample%40example.org%3A443%00",
+            "ss://aes-128-gcm%3Asample%40example.org%3A443?plugin=unsupported",
             "trojan://sample@example.org:443?type=unknown",
             "vmess://" + Base64("""{"id":"sample","add":"example.org","port":true}"""),
+            "vmess://" + Base64("""{"id":"sample","add":"example.org","port":"443\u0000"}"""),
             "vmess://" + Base64("""{"id":"sample","add":"example.org","port":443,"tls":true}"""),
             "vmess://" + Base64("""{"id":"sample","add":"example.org","port":443,"tls":"tls","tls":""}""")
         })
@@ -124,6 +163,11 @@ internal static class ParserTests
               tls.GetProperty("reality").GetProperty("public_key").GetString() == "sample", "Reality requires uTLS");
         var grpc = Outbound("vless://id@example.org:443?type=grpc&serviceName=a%2Fb&path=ignored");
         Require(grpc.GetProperty("transport").GetProperty("service_name").GetString() == "a/b", "gRPC service");
+        var fallback = Outbound("vless://id@example.org:443?type=grpc&serviceName=&path=svc");
+        Require(fallback.GetProperty("transport").GetProperty("service_name").GetString() == "svc", "gRPC fallback");
+        var http = Outbound("vless://id@example.org:443?type=h2&path=&host=cdn.example.org").GetProperty("transport");
+        Require(http.GetProperty("type").GetString() == "http" && http.GetProperty("path").GetString() == "/" &&
+              http.GetProperty("host")[0].GetString() == "cdn.example.org", "HTTP/2 host and default path");
         var vmess = Outbound("vmess://" + Base64("""{"id":"sample","add":"example.org","port":443,"tls":"tls"}"""));
         Require(vmess.GetProperty("security").GetString() == "auto" &&
               vmess.GetProperty("tls").GetProperty("enabled").GetBoolean(), "VMess security");

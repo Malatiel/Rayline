@@ -47,7 +47,7 @@ internal sealed partial class MainWindow
         catch (OperationCanceledException) when (request.IsCancellationRequested)
         {
             log.Add(LogEvent.Canceled);
-            status.Text = T("Отменено", "Cancelled");
+            status.Text = session?.GuardActive == true ? GuardMessage : T("Отменено", "Cancelled");
         }
         catch (Exception ex) when (IsClientError(ex)) { Report(ex); }
         finally
@@ -62,7 +62,7 @@ internal sealed partial class MainWindow
     private void EditPreferences()
     {
         scheduled?.Cancel();
-        using var dialog = new PreferencesWindow(preferences);
+        using var dialog = new PreferencesWindow(preferences, session != null);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         var next = dialog.Value;
         Guid? startup = next.AutoConnect ? (preferences.AutoConnect ? catalog.StartupProfile : Selected?.Id) : null;
@@ -74,32 +74,47 @@ internal sealed partial class MainWindow
         ApplyAppearance();
         Populate();
         log.Add(LogEvent.SettingsSaved);
+        if (session == null && active == null) status.Text = T("Настройки сохранены", "Settings saved");
         RefreshDue();
     }
 
     private void ShowLog()
     {
-        using var dialog = new LogsWindow(log, preferences);
+        using var dialog = new LogsWindow(log, preferences, () =>
+            new DiagnosticContext(catalog.Backend != null, monitor.Enabled, session?.GuardActive == true, primary, systemMode));
         dialog.ShowDialog(this);
     }
 
-    private void RecoverProxy()
+    private bool recoveryFailed;
+
+    private void RecoverProxy() => TryRestore(automatic: false);
+
+    private bool TryRestore(bool automatic)
     {
-        try { proxy.Restore(); }
-        catch
+        bool restored;
+        try { restored = proxy.Restore(); }
+        catch (Exception ex) when (IsClientError(ex))
         {
+            recoveryFailed = true;
             log.Add(LogEvent.ProxyRecoveryFailed);
-            throw;
+            status.Text = T("Требуется восстановление прокси", "Proxy recovery needed");
+            return false;
         }
-        status.Text = T("Восстановление завершено", "Recovery complete");
-        log.Add(LogEvent.ProxyRestored);
+        recoveryFailed = false;
+        if (restored)
+        {
+            status.Text = T("Восстановление завершено", "Recovery complete");
+            log.Add(LogEvent.ProxyRestored);
+        }
+        else if (!automatic) status.Text = T("Нет снимка для восстановления", "No pending proxy snapshot");
+        return true;
     }
 
-    private void Save(Catalog next)
+    private void Save(Catalog next, Guid? selection = null)
     {
         store.Write(DataFile, next);
         catalog = next;
-        Populate();
+        Populate(selection ?? Selected?.Id);
     }
 
     private void SelectBackend()
@@ -171,29 +186,53 @@ internal sealed partial class MainWindow
         text = text.Trim();
         if (text.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
-            Download(Subscription.Address(text));
+            var source = Subscription.Address(text);
+            if (catalog.Sources.Contains(source.AbsoluteUri)) Download(source);
+            else
+            {
+                string? name = Prompt(T($"Сохранить подписку и запросить профили у {source.IdnHost}?",
+                                        $"Save this subscription and fetch profiles from {source.IdnHost}?"),
+                                      "", false, T("Название подписки (необязательно)", "Subscription name (optional)"));
+                if (name == null) return;
+                Save(catalog.AddSource(source.AbsoluteUri, name));
+                log.Add(LogEvent.SubscriptionAdded);
+                filter.Clear();
+                ChooseSource(source.AbsoluteUri);
+                RunAsync(T("Загрузка подписки…", "Fetching subscription…"), token => Refresh([source.AbsoluteUri], false, token));
+            }
             return;
         }
-        var next = catalog.Import(text);
-        int added = next.Profiles.Length - catalog.Profiles.Length;
-        if (added > 0)
+        var draft = ProfileDraft.Parse(text);
+        using var review = new ImportPreview(draft, preferences.Theme);
+        var choice = review.ShowDialog(this);
+        if (review.ConnectOnce)
+        {
+            if (catalog.Backend == null) SelectBackend();
+            if (catalog.Backend != null) Connect(draft.Temporary(review.Alias), automatic: false, temporary: true);
+            return;
+        }
+        if (choice != DialogResult.OK) return;
+        var next = draft.Save(catalog, review.Alias, out var changes);
+        if (changes.Added > 0)
         {
             filter.Clear();
-            Save(next with { Selected = next.Profiles[^added].Id });
+            ChooseSource(null);
+            Save(next, next.Selected);
             log.Add(LogEvent.ProfilesImported);
         }
-        status.Text = T($"Добавлено профилей — {added}", $"Profiles added — {added}");
+        status.Text = T($"Добавлено {changes.Added} · дубликатов {changes.Duplicates} · ошибок {draft.Invalid}",
+                        $"Added {changes.Added} · duplicates {changes.Duplicates} · invalid {draft.Invalid}");
     }
 
     private void RefreshSource()
     {
-        if (Selected?.Source is string url) Download(Subscription.Address(url));
+        if (CurrentSource is string url) Download(Subscription.Address(url));
     }
 
     private void Download(Uri source)
     {
-        if (!Confirm(T($"Запросить и обновить профили с {source.IdnHost}? Адрес подписки будет сохранён.",
-                       $"Fetch and update profiles from {source.IdnHost}? The subscription URL will be saved."))) return;
+        if (!Confirm(T($"Обновить существующую подписку с {source.IdnHost}?",
+                       $"Refresh the existing subscription from {source.IdnHost}?"))) return;
         RunAsync(T("Обновление подписки…", "Refreshing subscription…"), token => Refresh([source.AbsoluteUri], false, token));
     }
 
@@ -201,28 +240,43 @@ internal sealed partial class MainWindow
     {
         if (Selected is { } entry && Confirm(T("Ссылка содержит секретные данные. Скопировать её в буфер обмена?",
                                                "This link contains credentials. Copy it to the clipboard?")))
-            Clipboard.SetText(entry.Link);
+        {
+            Clipboard.SetText(ProxyProfile.Parse(entry.Link).ToLink(entry.Alias));
+            if (session == null) status.Text = T("Ссылка скопирована", "Link copied");
+            else Notify(T("Ссылка скопирована", "Link copied"));
+        }
     }
 
     private void Rename()
     {
         if (Selected is not { } entry) return;
         string? name = Prompt(T("Имя профиля", "Profile name"), entry.Alias ?? ProxyProfile.Parse(entry.Link).Name, false);
-        if (!string.IsNullOrWhiteSpace(name)) Save(catalog.Rename(entry.Id, name) with { Selected = entry.Id });
+        if (string.IsNullOrWhiteSpace(name)) return;
+        Save(catalog.Rename(entry.Id, name) with { Selected = entry.Id });
+        status.Text = T("Профиль переименован", "Profile renamed");
     }
 
     private void Remove(bool entireSource)
     {
-        if (Selected is not { } entry) return;
-        if (Confirm(entireSource ? T("Удалить подписку со всеми профилями?", "Remove this subscription and all its profiles?")
-                                 : T("Удалить выбранный профиль?", "Delete the selected profile?")))
+        if (entireSource)
         {
-            Save(catalog.Remove(entry.Id, entireSource));
-            log.Add(entireSource ? LogEvent.SubscriptionDeleted : LogEvent.ProfileDeleted);
+            if (CurrentSource is not string source ||
+                !Confirm(T("Удалить подписку со всеми профилями?", "Remove this subscription and all its profiles?"))) return;
+            scheduled?.Cancel();
+            Save(catalog.RemoveSource(source));
+            log.Add(LogEvent.SubscriptionDeleted);
+            status.Text = T("Подписка удалена", "Subscription removed");
+        }
+        else if (Selected is { } entry && Confirm(T("Удалить выбранный профиль?", "Delete the selected profile?")))
+        {
+            scheduled?.Cancel();
+            Save(catalog.Remove(entry.Id, false));
+            log.Add(LogEvent.ProfileDeleted);
+            status.Text = T("Профиль удалён", "Profile deleted");
         }
     }
 
-    private string? Prompt(string title, string initial, bool multiline)
+    private string? Prompt(string title, string initial, bool multiline, string placeholder = "")
     {
         using var dialog = new Form
         {
@@ -237,6 +291,7 @@ internal sealed partial class MainWindow
         var input = new TextBox
         {
             Text = initial,
+            PlaceholderText = placeholder,
             Multiline = multiline,
             Dock = DockStyle.Fill,
             MaxLength = multiline ? ProxyProfile.MaxInputBytes : 100,

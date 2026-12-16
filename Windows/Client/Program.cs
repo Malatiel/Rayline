@@ -39,7 +39,6 @@ internal static class Program
             var proxy = new SystemProxy(store);
             try
             {
-                proxy.Restore();
                 using var window = new MainWindow(store, proxy, folder);
                 Application.Run(window);
             }

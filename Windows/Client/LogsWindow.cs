@@ -6,7 +6,9 @@ namespace Rayline;
 
 internal sealed class LogsWindow : Form
 {
-    public LogsWindow(EventLog log, Preferences preferences)
+    private readonly System.Windows.Forms.Timer updates = new() { Interval = 500 };
+
+    public LogsWindow(EventLog log, Preferences preferences, Func<DiagnosticContext>? context = null)
     {
         Text = T("Журнал Rayline", "Rayline log");
         StartPosition = FormStartPosition.CenterParent;
@@ -16,6 +18,7 @@ internal sealed class LogsWindow : Form
         Padding = new(12);
         ShowInTaskbar = false;
         MinimizeBox = false;
+        KeyPreview = true;
 
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
         var level = new ComboBox
@@ -30,23 +33,26 @@ internal sealed class LogsWindow : Form
         top.Controls.Add(level);
         var search = new TextBox
         {
-            PlaceholderText = T("Поиск по событиям", "Search events"),
-            Width = 175
+            AccessibleName = T("Поиск по событиям", "Search events"),
+            PlaceholderText = T("Поиск   Ctrl+F", "Search   Ctrl+F"),
+            Width = 200
         };
         top.Controls.Add(search);
-        top.Controls.Add(new Label
+        var summary = new Label
         {
             AutoSize = true,
             Margin = new(8, 6, 0, 6),
-            ForeColor = SystemColors.GrayText,
-            Text = T("В памяти хранятся последние 300 событий.", "The latest 300 events are held in memory.")
-        });
-        var view = new TextBox
+            ForeColor = SystemColors.GrayText
+        };
+        top.Controls.Add(summary);
+        var view = new RichTextBox
         {
             ReadOnly = true,
-            Multiline = true,
+            DetectUrls = false,
+            WordWrap = false,
+            HideSelection = false,
             Dock = DockStyle.Fill,
-            ScrollBars = ScrollBars.Vertical,
+            ScrollBars = RichTextBoxScrollBars.Both,
             AccessibleName = Text,
             BorderStyle = BorderStyle.FixedSingle
         };
@@ -68,16 +74,52 @@ internal sealed class LogsWindow : Form
         Controls.Add(top);
         Controls.Add(buttons);
 
-        LogLevel? SelectedLevel() => level.SelectedIndex <= 0 ? null : (LogLevel)(level.SelectedIndex - 1);
-        void Reload()
+        LogEntry[] visible = [];
+        long revision = -1;
+        long feedbackUntil = 0;
+        void Feedback(string message)
         {
-            view.Lines = log.Entries(SelectedLevel()).Select(e =>
-                $"{e.Time.ToLocalTime():HH:mm:ss}   {Severity(e.Level)}   {Message(e.Event)}")
-                .Where(line => line.Contains(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase)).ToArray();
-            view.SelectionStart = view.TextLength;
-            view.ScrollToCaret();
-            copy.Enabled = view.TextLength > 0;
+            summary.Text = message;
+            feedbackUntil = Environment.TickCount64 + 3000;
         }
+        void ShowCount()
+        {
+            feedbackUntil = 0;
+            int total = log.Count;
+            summary.Text = total == 0 ? T("Журнал пуст", "No events yet")
+                : visible.Length == 0 ? T("Совпадений нет", "No matching events")
+                : visible.Length == total ? T($"В памяти — {total} из {EventLog.Capacity}", $"{total} of {EventLog.Capacity} events in memory")
+                : T($"Показано событий — {visible.Length} из {total}", $"Showing {visible.Length} of {total} events");
+        }
+        void Reload(bool automatic = false)
+        {
+            // Avoid disturbing a text selection when a new event arrives.
+            if (automatic && (revision == log.Revision || view.SelectionLength != 0)) return;
+            revision = log.Revision;
+            LogLevel? selected = level.SelectedIndex <= 0 ? null : (LogLevel)(level.SelectedIndex - 1);
+            var next = log.Entries(selected, search.Text, Display);
+            clear.Enabled = log.Count != 0;
+            copy.Enabled = next.Length > 0;
+            bool redraw = !automatic || !visible.SequenceEqual(next);
+            visible = next;
+            if (!automatic || feedbackUntil == 0) ShowCount();
+            if (!redraw) return;
+
+            bool follow = selected == null && string.IsNullOrWhiteSpace(search.Text);
+            ShowEntries(view, visible, follow, automatic ? view.SelectionStart : 0);
+        }
+        updates.Tick += (_, _) =>
+        {
+            Reload(automatic: true);
+            if (feedbackUntil != 0 && Environment.TickCount64 >= feedbackUntil) ShowCount();
+        };
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyData != (Keys.Control | Keys.F)) return;
+            search.Focus();
+            search.SelectAll();
+            e.SuppressKeyPress = true;
+        };
         level.SelectedIndexChanged += (_, _) => Reload();
         search.TextChanged += (_, _) => Reload();
         refresh.Click += (_, _) => Reload();
@@ -91,7 +133,11 @@ internal sealed class LogsWindow : Form
         };
         copy.Click += (_, _) =>
         {
-            try { Clipboard.SetText(view.Text); }
+            try
+            {
+                Clipboard.SetText(string.Join(Environment.NewLine, visible.Select(Display)));
+                Feedback(T("Журнал скопирован", "Log copied"));
+            }
             catch (Exception ex) when (IsClientError(ex))
             {
                 MessageBox.Show(this, T("Буфер обмена недоступен.", "Clipboard unavailable."), Text);
@@ -101,17 +147,20 @@ internal sealed class LogsWindow : Form
         {
             using var picker = new SaveFileDialog
             {
-                Title = T("Сохранить параметры подключения и события выбранного уровня",
-                          "Save connection options and events for the selected severity"),
+                Title = T("Сохранить параметры подключения и видимые события",
+                          "Save connection options and visible events"),
                 Filter = T("Текст (*.txt)|*.txt", "Text (*.txt)|*.txt"),
                 FileName = $"Rayline-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
                 RestoreDirectory = true,
                 DereferenceLinks = false,
+                AddToRecent = false,
                 DefaultExt = "txt",
                 OverwritePrompt = false
             };
             try
             {
+                // Freeze the displayed entries before the save dialog starts its own message loop.
+                string report = log.Diagnostics(preferences, visible, context?.Invoke());
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
                 string path = picker.FileName;
                 if (!Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase)
@@ -119,9 +168,10 @@ internal sealed class LogsWindow : Form
                     || new DriveInfo(path).DriveType != DriveType.Fixed) throw new IOException();
                 for (string? part = Path.GetDirectoryName(path); part != null; part = Path.GetDirectoryName(part))
                     if (File.GetAttributes(part).HasFlag(FileAttributes.ReparsePoint)) throw new IOException();
-                using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                using var output = new StreamWriter(file, new UTF8Encoding(true));
-                output.Write(log.Diagnostics(preferences, SelectedLevel()));
+                using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var output = new StreamWriter(file, new UTF8Encoding(true)))
+                    output.Write(report);
+                Feedback(T("Диагностика экспортирована", "Diagnostics exported"));
             }
             catch (Exception ex) when (IsClientError(ex) || ex is SecurityException)
             {
@@ -131,7 +181,42 @@ internal sealed class LogsWindow : Form
             }
         };
         ThemeManager.Apply(this, preferences.Theme);
-        Shown += (_, _) => Reload();
+        Shown += (_, _) => { Reload(); updates.Start(); };
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) updates.Dispose();
+        base.Dispose(disposing);
+    }
+
+    private static string Display(LogEntry entry) =>
+        $"{entry.Time.ToLocalTime():HH:mm:ss}   {Severity(entry.Level)}   {Message(entry.Event)}";
+
+    private static void ShowEntries(RichTextBox view, LogEntry[] entries, bool follow, int caret)
+    {
+        var lines = entries.Select(Display).ToArray();
+        view.Lines = lines;
+        if (!SystemInformation.HighContrast)
+        {
+            bool dark = view.BackColor.GetBrightness() < 0.5f;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                var entry = entries[i];
+                Color color = entry.Level switch
+                {
+                    LogLevel.Error => dark ? Color.Salmon : Color.Firebrick,
+                    LogLevel.Warning => dark ? Color.Orange : Color.SaddleBrown,
+                    _ when entry.Event is LogEvent.Connected or LogEvent.TunnelVerified =>
+                        dark ? Color.LightGreen : Color.DarkGreen,
+                    _ => view.ForeColor
+                };
+                view.Select(view.GetFirstCharIndexFromLine(i), lines[i].Length);
+                view.SelectionColor = color;
+            }
+        }
+        view.Select(follow ? view.TextLength : Math.Min(caret, view.TextLength), 0);
+        view.ScrollToCaret();
     }
 
     private static string Severity(LogLevel level) => level switch

@@ -15,5 +15,6 @@ internal sealed record Preferences
     public bool AutoRefresh { get; init; }
     public bool VerifyTunnel { get; init; }
     public bool AutoLatency { get; init; }
+    public bool ProbeOnRefresh { get; init; }
     public bool Notifications { get; init; } = true;
 }

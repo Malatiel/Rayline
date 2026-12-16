@@ -6,24 +6,42 @@ internal sealed partial class MainWindow
 {
     private CancellationTokenSource? probes;
     private bool checkingTunnel;
-    private string connectedText = "";
+    private bool checkingLatency;
+    private bool systemMode;
+    private Guid? connectedProfile;
+    private int attempts, responses;
+    private int groupSize;
+    private string profileName = "";
+    private string ConnectedText
+    {
+        get
+        {
+            string mode = systemMode ? T("Прокси Windows", "Windows proxy") : T("Локальный прокси", "Local proxy");
+            if (connectedProfile == null) mode += T(" · без сохранения", " · one-time");
+            if (groupSize > 1)
+                return mode + T($" · автовыбор из {groupSize} серверов", $" · failover across {groupSize} servers");
+            return $"{mode} · {profileName} · {ProfileDetails(primary!)}";
+        }
+    }
     private ProxyProfile? primary;
     private static string GuardMessage => T("Proxy Guard активен. Нажмите «Отключить» для восстановления.",
                                             "Proxy Guard active. Disconnect to restore proxy settings.");
+    private static string ProxyChangedMessage => T("Прокси Windows изменён извне. Подключение остановлено.",
+                                                  "Windows proxy changed externally. Connection stopped.");
 
     private void Toggle()
     {
         if (active != null) { active.Cancel(); return; }
-        if (session != null) { Disconnect(); return; }
+        if (session != null) { Disconnect(); Notify(status.Text); return; }
         if (Selected is not { } entry) return;
         Reveal();
         if (catalog.Backend == null) SelectBackend();
         if (catalog.Backend != null) Connect(entry, automatic: false);
     }
 
-    private void Connect(SavedProfile entry, bool automatic)
+    private void Connect(SavedProfile entry, bool automatic, bool temporary = false)
     {
-        if (catalog.Backend is not { } binary) return;
+        if (recoveryFailed || catalog.Backend is not { } binary) return;
         var profiles = SingBoxConfig.Group(catalog, entry, preferences.Failover);
         if (SingBoxConfig.RequiresConfirmation(profiles))
         {
@@ -42,13 +60,12 @@ internal sealed partial class MainWindow
         RunAsync(T("Подключение…", "Connecting…"), async token =>
         {
             log.Add(LogEvent.Connecting);
-            proxy.Restore();
             var next = new Connection(() => new SingBoxProcess(binary, profiles), proxy, system,
                                       preferences.AutoReconnect, preferences.ProxyGuard);
             try
             {
                 await next.Start(token);
-                if (!automatic)
+                if (!automatic && !temporary)
                     Save(catalog with
                     {
                         Selected = entry.Id,
@@ -59,13 +76,21 @@ internal sealed partial class MainWindow
             {
                 next.Dispose();
                 if (!token.IsCancellationRequested) log.Add(LogEvent.ConnectionFailed);
+                if (next.ProxyChanged)
+                {
+                    status.Text = ProxyChangedMessage;
+                    Notify(status.Text);
+                    return;
+                }
                 throw;
             }
             session = next;
             primary = profiles[0];
-            string mode = system ? T("Прокси Windows", "Windows proxy") : T("Локальный прокси", "Local proxy");
-            connectedText = mode + "  ·  " + (profiles.Length == 1 ? DisplayName(entry, primary)
-                : T($"Автовыбор из {profiles.Length} серверов", $"Failover across {profiles.Length} servers"));
+            connectedProfile = temporary ? null : entry.Id;
+            systemMode = system;
+            if (system) proxyMonitor.Start();
+            groupSize = profiles.Length;
+            profileName = DisplayName(entry, primary);
             if (system) log.Add(LogEvent.ProxyEnabled);
             Connected();
         }, refreshAfter: automatic);
@@ -79,13 +104,32 @@ internal sealed partial class MainWindow
 
     private void Connected()
     {
-        status.Text = connectedText;
+        status.Text = ConnectedText;
         monitor.Start();
+        Populate(connectedProfile, rebuildSources: false);
         log.Add(LogEvent.Connected);
         probes = new CancellationTokenSource();
         if (preferences.VerifyTunnel) CheckTunnel(probes.Token);
-        if (preferences.AutoLatency) CheckLatency(primary!, probes.Token);
+        attempts = responses = 0;
+        if (preferences.AutoLatency) CheckLatency(primary!, probes.Token, repeat: true);
         Notify(T("Прокси подключён", "Proxy connected"));
+    }
+
+    private void CheckProxy()
+    {
+        if (active != null || session == null) return;
+        bool unchanged;
+        try { unchanged = session.CheckSystemProxy(); }
+        catch
+        {
+            Disconnect();
+            throw;
+        }
+        if (unchanged) return;
+        log.Add(LogEvent.ConnectionLost);
+        Disconnect();
+        status.Text = ProxyChangedMessage;
+        Notify(status.Text);
     }
 
     private void CheckConnection()
@@ -101,6 +145,7 @@ internal sealed partial class MainWindow
             {
                 restored = await lost.Reconnect((attempt, delay) =>
                 {
+                    if (attempt == 1) Notify(T("Связь потеряна. Переподключение…", "Connection lost. Reconnecting…"));
                     log.Add(LogEvent.Reconnecting);
                     status.Text = T($"Попытка {attempt} через {delay.TotalSeconds} с",
                                     $"Retry {attempt} in {delay.TotalSeconds} s");
@@ -108,7 +153,7 @@ internal sealed partial class MainWindow
             }
             catch
             {
-                if (token.IsCancellationRequested || !lost.GuardActive) Disconnect();
+                if (closing || !lost.GuardActive) Disconnect();
                 else ShowGuard();
                 throw;
             }
@@ -117,7 +162,7 @@ internal sealed partial class MainWindow
             else
             {
                 Disconnect();
-                status.Text = T("Процесс sing-box завершился", "sing-box exited");
+                status.Text = lost.ProxyChanged ? ProxyChangedMessage : T("Процесс sing-box завершился", "sing-box exited");
                 Notify(status.Text);
             }
         });
@@ -134,17 +179,22 @@ internal sealed partial class MainWindow
     private void Disconnect()
     {
         monitor.Stop();
+        proxyMonitor.Stop();
         StopProbes();
         var previous = session;
         session = null;
         primary = null;
-        connectedText = "";
+        connectedProfile = null;
+        systemMode = false;
+        profileName = "";
         try { previous?.Dispose(); }
         catch
         {
+            recoveryFailed = true;
             log.Add(LogEvent.ProxyRecoveryFailed);
             throw;
         }
+        finally { if (!closing) Populate(rebuildSources: false); }
         if (previous != null) log.Add(LogEvent.Disconnected);
         status.Text = T("Отключено", "Disconnected");
     }
@@ -155,6 +205,7 @@ internal sealed partial class MainWindow
         probes?.Dispose();
         probes = null;
         checkingTunnel = false;
+        checkingLatency = false;
         latency.Text = tunnel.Text = "";
     }
 
@@ -198,9 +249,18 @@ internal sealed partial class MainWindow
         }
     }
 
-    private async void CheckLatency(ProxyProfile profile, CancellationToken token)
+    private void ProbePrimary()
     {
-        int attempts = 0, responses = 0;
+        if (primary == null || probes == null || checkingLatency) return;
+        var current = probes;
+        if (Confirm(T("Проверить основной сервер напрямую по TCP? Он увидит ваш IP.",
+                      "Probe the primary server directly over TCP? It will see your IP."))
+            && current == probes && primary != null) CheckLatency(primary, current.Token, repeat: false);
+    }
+
+    private async void CheckLatency(ProxyProfile profile, CancellationToken token, bool repeat)
+    {
+        checkingLatency = true;
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
@@ -213,6 +273,11 @@ internal sealed partial class MainWindow
                 string value = ms.HasValue ? $"{ms} ms" : "—";
                 latency.Text = T($"Основной TCP · {value} · ответов {responses}/{attempts}",
                                  $"Primary TCP · {value} · replies {responses}/{attempts}");
+                if (!repeat)
+                {
+                    log.Add(LogEvent.LatencyChecked);
+                    return;
+                }
             }
             while (await timer.WaitForNextTickAsync(token));
         }
@@ -220,6 +285,14 @@ internal sealed partial class MainWindow
         catch (Exception ex) when (IsClientError(ex))
         {
             if (!token.IsCancellationRequested) log.Add(LogEvent.OperationFailed);
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested)
+            {
+                checkingLatency = false;
+                UpdateActions();
+            }
         }
     }
 }

@@ -5,6 +5,19 @@ namespace Rayline;
 
 internal static class Subscription
 {
+    public static async Task<Catalog> Update(Catalog catalog, string url, string body, DateTimeOffset now,
+        CancellationToken token, Func<ProxyProfile, CancellationToken, Task<int?>>? probe)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!catalog.Sources.Contains(url)) throw new InvalidOperationException("Unknown source.");
+        var next = catalog.Import(body, url, now);
+        if (probe == null) return next;
+        var entries = next.Profiles.Where(p => p.Source == url).ToArray();
+        var times = await Latency.MeasureAll(entries, token, probe);
+        token.ThrowIfCancellationRequested();
+        return next.WithMeasurements(times, now);
+    }
+
     public static Uri Address(string value)
     {
         // URI normalization can fold another pasted profile into the HTTP request path.

@@ -56,17 +56,35 @@ temporary files and a fake proxy adapter. It does exercise Windows DPAPI.
 | Cancel an operation | Esc |
 | Show the window, connect, disconnect or quit | Tray menu |
 
+## Import and subscriptions
+
+Review the detected profiles before saving. For manual imports the preview
+shows valid entries and counts rejected links and duplicates. You can name
+a single profile or use **Connect once** without adding it to the catalog
+or changing the startup profile. **Copy link** asks before exporting
+credentials. The rebuilt link uses the local name and supported connection
+options. Unrecognized provider fields are omitted.
+
+Enter an optional subscription name when confirming an HTTPS source.
+The source selector filters by subscription or manual profiles. It also
+lists sources whose first download failed, so you can retry or remove them.
+The summary shows the last successful refresh, changes, errors and the best
+recorded TCP result. The selected source's host is shown without the URL path.
+
 **Test TCP** contacts the visible servers directly after confirmation, up to
 six at once. They see the source IP. The result measures TCP reachability.
 **Select fastest** tests the entire selected subscription and selects its
 lowest reachable result. It keeps provider order and leaves connection
-control to you. No external speed-test service is involved.
+control to you. **Test TCP on subscription refresh** separately opts into
+probing every server in each refreshed source, including background updates.
+Refresh never selects the fastest result automatically. Measurements and
+timeouts persist in the encrypted catalog. Hover over a profile for its
+transport, security settings and measurement time.
 
 **Refresh source** replaces only the selected subscription. Invalid links,
 empty results, redirects, partial responses and bodies over 2,000,000 bytes
 abort the update. A server rename preserves a local alias when connection
-settings match. Copying a link exports the original credentials and provider
-label. Removing the last profile of a source also forgets the source.
+settings match. Removing the last profile of a source also forgets the source.
 **Refresh all** handles failures separately for each provider. Scheduled
 refresh is opt-in. The app checks at startup and every 30 minutes for
 sources last updated at least six hours ago. Refreshing changes saved
@@ -83,11 +101,14 @@ profiles for the next connection. The running session keeps its configuration.
   with a three-minute interval and 50 ms tolerance. It can select any
   member of that subscription. Manual profiles stay separate.
 - **Proxy Guard** keeps the Windows proxy pointed at the local port after
-  a drop, including after retries run out. Choose **Disconnect** to release
-  it. This setting only applies when Rayline changed the Windows proxy.
+  a drop, including after retries run out or are cancelled. Choose
+  **Disconnect** to release it. This setting only applies when Rayline
+  changed the Windows proxy. If another application changes the proxy,
+  Rayline ends the session and cancels pending reconnects when it detects the change.
   It cannot block direct traffic or reserve a free port after a process exits.
 - **Verify tunnel** sends an HTTPS HEAD request through the local SOCKS5
   proxy. Automatic verification runs after connecting or reconnecting.
+  **Profile TCP** tests the primary server directly after confirmation.
   Optional live TCP measurements contact the primary server directly
   every three seconds. Counters show probe replies and attempts. The active
   failover server may differ from the primary.
@@ -97,7 +118,8 @@ profiles for the next connection. The running session keeps its configuration.
   connection. Automatic Windows proxy changes require separate consent.
 - Settings also control the UI language, theme and desktop notifications.
   **Log** filters local events by level and text. Copy uses the displayed
-  text. Export includes settings flags and all events at the chosen severity.
+  text. Export includes settings flags, limited session details and only
+  the events visible with both filters applied.
 
 ## Security and recovery
 
@@ -121,7 +143,9 @@ profiles for the next connection. The running session keeps its configuration.
   **Recover proxy** retries a pending restoration while disconnected. A crash can
   leave Windows pointing at a stopped proxy until the next launch. If
   recovery fails, inspect Windows proxy settings and keep `proxy-state.dat`
-  for retry. Avoid using two system proxy managers at once.
+  for retry. The window stays available for recovery, with automatic
+  connection and scheduled refresh suspended until recovery succeeds.
+  Avoid using two system proxy managers at once.
 
 ## Limits
 
