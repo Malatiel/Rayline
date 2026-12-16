@@ -13,8 +13,13 @@ Both use [sing-box](https://github.com/SagerNet/sing-box) for the network protoc
 > HTTP/SOCKS5 listener with optional Windows HTTP/HTTPS proxy integration. See
 > [Traffic Coverage](docs/KNOWN_LIMITATIONS.md#traffic-coverage) before relying on it.
 
-The release archives and the instructions below cover macOS. For the Windows
-client, see [Windows/README.md](Windows/README.md).
+The [release workflow](docs/RELEASE_CHECKLIST.md) builds one release per
+version. Choose `rayline-macos-arm64.zip` for Apple Silicon,
+`rayline-macos-x86_64.zip` for Intel or `rayline-windows-x64.zip` for
+Windows, plus its matching `.sha256`. Older releases may only have macOS builds.
+The portable Windows ZIP includes .NET. See the [Windows setup guide](Windows/README.md)
+for sing-box, QR import, reconnect, subscription failover and diagnostics.
+The instructions below cover macOS.
 
 ![macOS 13+](https://img.shields.io/badge/macOS-13%2B-blue)
 ![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-supported-green)
@@ -95,7 +100,7 @@ cd App && bash build.sh
 open ../Rayline.app
 ```
 
-Official release archives contain the SwiftUI macOS app and bundled sing-box only.
+Each macOS archive contains the SwiftUI app and bundled sing-box.
 For offline/local builds, point `SING_BOX_BINARY` at an existing executable:
 
 ```bash
@@ -174,17 +179,18 @@ Rayline/
 │   ├── Core/                   # Profiles, sing-box, storage and WinINet
 │   └── Tests/                  # Offline tests without a client process
 │
-└── .github/workflows/release.yml  # CI: builds app and publishes releases
+└── .github/workflows/release.yml  # Builds both clients and verifies release archives
 ```
 
-The Swift app (`App/`) and bundled sing-box binary are the production release
-path. Native protocol experiments are kept outside `main`; the archived C++
+The Swift app (`App/`) bundles sing-box. The Windows preview (`Windows/`)
+supports a separate verified download. Native protocol experiments are
+kept outside `main`. The archived C++
 experiment remains available on the `archive-native-cpp-core` branch for
 history. See [docs/ROADMAP.md](docs/ROADMAP.md) for the product direction.
 
 ---
 
-## How it works
+## How the macOS client works
 
 1. **Parse** — the proxy URL is validated and decoded into a `ProxyConfig` struct.
 2. **Generate** — a sing-box JSON configuration is written to `~/.rayline/singbox.json` with owner-only permissions (`0600`).
@@ -195,7 +201,7 @@ history. See [docs/ROADMAP.md](docs/ROADMAP.md) for the product direction.
 
 ---
 
-## Security notes
+## macOS security notes
 
 - **sing-box supply chain**: the binary is downloaded from a **pinned release tag** (`v1.11.4`) with **SHA256 checksum verification** in both the build script and the Swift app. To update, change the version, tag, and hashes in `App/build.sh` and `App/VPNManager.swift`.
 - **Profile storage**: saved profiles (`~/.rayline/profiles.json`) are written with `0600` permissions — only the owner can read credentials. No sensitive data is stored in UserDefaults.
@@ -221,7 +227,7 @@ For safe support requests, see [SUPPORT.md](SUPPORT.md).
   [docs/MANUAL_GUI_CHECKLIST.md](docs/MANUAL_GUI_CHECKLIST.md).
 - Latency values are TCP reachability and RTT signals, not throughput
   benchmarks.
-- Release builds are notarized only when Apple Developer ID credentials are
+- macOS builds are notarized only when Apple Developer ID credentials are
   configured in the release workflow.
 - Rayline uses sing-box as the production protocol backend and does not ship a
   self-written production protocol engine.

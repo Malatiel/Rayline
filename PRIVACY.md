@@ -6,14 +6,31 @@ telemetry, crash reporting, advertising SDKs, or a remote account system.
 ## Windows preview
 
 The Windows app uses `%LOCALAPPDATA%\Rayline`. Current-user DPAPI protects
-`profiles.dat` (links, names, subscription URLs, selected profile and backend
-path/hash) and `proxy-state.dat` (temporary recovery state). A separate
+`profiles.dat` (links, names, subscription URLs, refresh times, profile IDs
+and backend paths and hashes), `settings.dat` (preferences) and
+`proxy-state.dat` (temporary recovery state). A separate
 `session.lock` prevents two instances from editing the same state. Applications
 running as the same user may still decrypt the files. Configuration is sent to
 sing-box over a pipe. The client discards backend output.
 
-Only explicit actions read or write clipboard links, fetch HTTPS subscriptions
-or probe server latency. TCP probes go directly to the displayed servers.
+Clipboard access and QR image import require user action. QR decoding is
+local. Only confirmed subscription URLs are fetched. Enabling scheduled
+updates permits later requests to saved sources in the background. Direct
+TCP tests expose the source IP to the tested servers, including automatic
+measurements when enabled. Optional tunnel verification sends a HEAD request
+to `https://example.com/` through the local SOCKS5 proxy. Failover permits
+sing-box to request `https://www.gstatic.com/generate_204` through each
+server in the selected subscription. It can select any of those servers.
+
+The optional backend download contacts GitHub and its release asset host.
+Each download uses a fresh subdirectory in the data directory. Clearing
+the selection leaves the files in place. Enabling launch at sign-in puts
+the executable path in the current user's Windows Run key. Disable this
+option before moving or removing the application. Notifications use
+fixed messages. The Windows event log holds up to 300 timestamped events
+in memory. A diagnostic export writes the version, settings flags and
+events at the selected severity to a new text file you choose.
+
 The local proxy is unauthenticated and reachable by other processes on the
 machine. Disconnect and quit before removing the data directory. Keep the
 recovery file until the Windows proxy settings have been restored.
@@ -51,12 +68,12 @@ Rayline connects to:
 Rayline does not intentionally send proxy profiles, credentials, logs, or app
 preferences to the project maintainer.
 
-## Logs
+## macOS logs
 
 Logs may include server names, ports, sing-box messages, and operational errors.
 Do not share logs publicly without reviewing and redacting sensitive details.
 
-## Diagnostics Export
+## macOS diagnostics export
 
 The app can export a local diagnostics text file from the log screen. The export
 redacts proxy URLs, UUIDs, common secret query parameters, email addresses, and

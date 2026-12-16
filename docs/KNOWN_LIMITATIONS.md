@@ -5,9 +5,11 @@ whether Rayline fits their needs.
 
 ## Platform status
 
-- The [Windows preview](../Windows/README.md) is source-only. It uses a local
-  HTTP/SOCKS5 endpoint and optionally changes the user's Windows LAN proxy.
-  Windows does not yet include all macOS features.
+- The [Windows preview](../Windows/README.md) uses a local HTTP/SOCKS5
+  endpoint and optionally changes the user's Windows LAN proxy. Its portable
+  ZIP includes .NET and requires a separate sing-box download. Proxy Guard
+  preserves proxy settings after a drop. Apps that bypass the proxy can
+  still access the network. The workflow does not sign Windows executables.
 - The rest of this document describes macOS.
 - Stable release readiness depends on successful CI, artifact verification, and
   manual GUI verification.

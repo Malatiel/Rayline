@@ -1,104 +1,52 @@
-# Preprod Release Checklist
+# Pre-release checklist
 
-Use this checklist for a release candidate such as `v1.1.0-rc.1`. A preprod
-release is intended for testing and feedback, not as the final stable release.
+Use this checklist for a release candidate such as `v1.2.3-rc.1` or
+another pre-release such as `v1.2.3-beta.2`. Both clients ship on the
+same GitHub pre-release.
 
-## Version
+## Prepare the candidate
 
-- Set `CFBundleShortVersionString` in `App/Info.plist` to the target product
-  version, for example `1.1.0`.
-- Increment `CFBundleVersion`.
-- Move user-facing changes from `Unreleased` to the release-candidate entry in
-  `CHANGELOG.md`.
-- Confirm the intended tag name, for example `v1.1.0-rc.1`.
-- Confirm the tag does not already exist:
+- Set `CFBundleShortVersionString` in `App/Info.plist` to the numeric
+  version, for example `1.2.3`. Increment `CFBundleVersion`. Keep the
+  pre-release suffix on the tag.
+- Move the relevant changes from `Unreleased` to a candidate entry in
+  [CHANGELOG.md](../CHANGELOG.md). Describe platform-specific limitations.
+- Confirm the candidate tag is unused locally and remotely. Check the
+  release commit and review all outgoing changes for secrets, proxy links,
+  credentials, private logs and local files.
 
-```bash
-git tag --list 'v1.1.0*'
-```
+## Verify before tagging
 
-## Local Automated Verification
+1. Complete the [local checks](RELEASE_CHECKLIST.md#local-checks) on both
+   platforms. For the Windows package use the candidate version without
+   the leading `v`, for example `1.2.3-rc.1`.
+2. Run **Build & Release** manually on the candidate commit. This rehearsal
+   uses `1.2.3` from the plist in the example above. Only a tag push includes
+   the suffix and publishes the pre-release.
+3. Check both macOS architectures and the Windows x64 package against
+   the [six expected assets](RELEASE_CHECKLIST.md#release-checklist).
+   [Verify each checksum](RELEASE_CHECKLIST.md#verify-the-packages).
+4. Record the platform, architecture, build and scope of manual testing
+   separately from automated results. Use the
+   [macOS GUI checklist](MANUAL_GUI_CHECKLIST.md) for manual review.
+   Keep screenshots and logs free of credentials or personal data.
 
-Run:
+## Verify the published candidate
 
-```bash
-swift test
-bash scripts/privacy_scan.sh
-git diff --check
-```
+- After approval, push the specific candidate tag. Confirm that the
+  version check, privacy scan, Swift tests, Windows tests, all three builds
+  and final archive checks succeeded.
+- Confirm one release exists for the tag and is marked **Pre-release**.
+  Check that it includes all three ZIPs and the three corresponding
+  `.sha256` files. Repeat checksum verification on the published files.
+- Confirm that macOS packages use the numeric plist version and bundle
+  sing-box. Check notarization status. The Windows client should carry
+  the full candidate product version and include the .NET runtime.
+  Windows users obtain sing-box separately through the verified download
+  or a local selection.
+- Check the notes for testing status, installation guidance on both
+  platforms, traffic coverage and a warning to keep subscription URLs private.
 
-Build the app:
-
-```bash
-cd App
-CI=1 bash build.sh
-```
-
-If building offline, use a local sing-box executable:
-
-```bash
-cd App
-CI=1 SING_BOX_BINARY=/path/to/sing-box bash build.sh
-```
-
-## Local Artifact Verification
-
-Create a local archive and checksum:
-
-```bash
-mkdir -p release
-ditto -c -k --keepParent /path/to/Rayline.app release/rayline-macos-arm64.zip
-cd release
-shasum -a 256 rayline-macos-arm64.zip > rayline-macos-arm64.zip.sha256
-shasum -a 256 -c rayline-macos-arm64.zip.sha256
-EXPECTED_VERSION=1.1.0 EXPECTED_BUILD=11 ../scripts/verify_release_artifact.sh rayline-macos-arm64.zip
-```
-
-Do not commit local `release/` artifacts.
-
-## Manual GUI Verification
-
-- Complete [MANUAL_GUI_CHECKLIST.md](MANUAL_GUI_CHECKLIST.md).
-- Record which archive, architecture, macOS version, and app build were tested.
-- Do not publish screenshots or logs containing personal data or real proxy
-  credentials.
-
-## GitHub Actions Verification
-
-After pushing the release-candidate tag:
-
-- Confirm Privacy scan succeeds.
-- Confirm Swift tests succeed.
-- Confirm arm64 build succeeds.
-- Confirm x86_64 build succeeds.
-- Confirm release publishing succeeds.
-- Confirm no Node.js runtime deprecation warnings appear.
-- Download all release assets:
-  - `rayline-macos-arm64.zip`
-  - `rayline-macos-arm64.zip.sha256`
-  - `rayline-macos-x86_64.zip`
-  - `rayline-macos-x86_64.zip.sha256`
-- Verify both checksums locally.
-- Run `scripts/verify_release_artifact.sh` for both archives.
-
-## Release Candidate Notes
-
-The GitHub pre-release body should clearly say:
-
-- this is a release candidate;
-- GUI testing is manual;
-- the app is a SwiftUI macOS client backed by sing-box;
-- subscription URLs may contain secrets and should not be shared publicly;
-- notarization status depends on whether Apple Developer ID credentials are
-  configured for the release workflow.
-
-## Stop Conditions
-
-Do not publish a stable release if any of these are true:
-
-- tests, privacy scan, app build, checksum verification, or artifact
-  verification fails;
-- manual GUI checklist finds a blocking issue;
-- release assets are missing `.zip` or `.sha256` files;
-- a real proxy link, token, password, email, local path, or raw private log is
-  staged, committed, attached, or published.
+Do not promote a candidate with a failed test, missing or mismatched asset,
+privacy issue or blocking manual finding. Address failures before tagging
+the stable release.

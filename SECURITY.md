@@ -37,9 +37,10 @@ Rayline aims to:
 - verify downloaded sing-box archives against pinned SHA256 checksums;
 - restore previous macOS SOCKS or optional Windows HTTP/HTTPS settings on disconnect.
 
-On Windows, the user selects a trusted local sing-box executable. Rayline
-checks its SHA-256 against the selection before each launch. This detects a
-change after selection. Verify the original download independently. See
+On Windows, Rayline offers a pinned download or a local selection. It
+checks the SHA-256 of sing-box and the presence and digest of the adjacent
+`libcronet.dll` before each launch. Verify manually selected downloads
+independently and keep their directory private. See
 [Windows setup and limitations](Windows/README.md).
 
 Rayline does not claim to provide anonymity guarantees, censorship-resistance
@@ -50,3 +51,8 @@ guarantees, malware protection, or audited cryptographic implementations.
 The macOS bundled/downloaded sing-box version is pinned in both `App/build.sh` and
 `App/VPNManager.swift`. Updating sing-box requires updating the version, release
 tag, SHA256 checksums, and compatibility tests for generated configuration.
+For Windows update the archive and all file sizes and digests in
+[`BackendDownload.cs`](Windows/Core/BackendDownload.cs). Check upstream
+release metadata and inspect the archive before changing the allowlist.
+Review ZXing.Net version and hash changes in all three NuGet lock files
+and the [packaging script](scripts/package_windows.ps1) together.

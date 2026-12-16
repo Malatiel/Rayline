@@ -12,9 +12,15 @@ This project uses semantic versioning where possible:
 
 ### Added
 
-- Windows x64 source preview with encrypted profiles, HTTPS subscriptions,
+- Windows x64 preview with encrypted profiles, HTTPS subscriptions,
   tray controls, TCP latency checks and optional Windows proxy management.
-- Shared parser examples and an offline Windows CI job.
+- Windows QR import from clipboard or image, bounded reconnects, Proxy Guard,
+  subscription failover, scheduled refresh, fastest server selection and tunnel checks.
+- Windows startup options, Russian and English UI, appearance settings,
+  notifications, event diagnostics and verified sing-box download.
+- Shared parser examples, locked Windows dependencies and isolated tests.
+- One release workflow for two macOS ZIPs and a portable Windows x64 ZIP,
+  each with a separate SHA-256 checksum.
 
 ### Fixed on macOS
 

@@ -2,30 +2,62 @@ name: Build & Release
 
 on:
   push:
-    tags:
-      - 'v*'          # Запускается при push тега: git tag v1.0.0 && git push --tags
-  workflow_dispatch:  # Ручной запуск из GitHub UI
+    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
   test:
-    name: Tests
-    runs-on: macos-15   # Apple Silicon (arm64)
-
+    name: Validate version, privacy and Swift tests
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      base_version: ${{ steps.version.outputs.base_version }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Validate the pushed tag or use the plist version for a manual build
+        id: version
+        run: |
+          python3 - <<'PY'
+          import os
+          import plistlib
+          import re
+
+          with open("App/Info.plist", "rb") as plist:
+              base = plistlib.load(plist)["CFBundleShortVersionString"]
+          number = r"(?:0|[1-9][0-9]*)"
+          if not re.fullmatch(rf"{number}\.{number}\.{number}", base):
+              raise SystemExit("Expected X.Y.Z in CFBundleShortVersionString")
+
+          version = base
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              tag = os.environ["GITHUB_REF_NAME"]
+              identifier = rf"(?:{number}|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+              if not re.fullmatch(rf"v{re.escape(base)}(?:-{identifier}(?:\.{identifier})*)?", tag):
+                  raise SystemExit("Tag must match the plist version with an optional prerelease suffix")
+              version = tag[1:]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"base_version={base}", file=output)
+              print(f"version={version}", file=output)
+          PY
+
+      - name: Privacy scan
+        run: bash scripts/privacy_scan.sh
 
       - name: Swift tests
         run: swift test
 
-  build:
-    name: Build macOS App (${{ matrix.arch }})
+  macos:
+    name: Build macOS (${{ matrix.arch }})
     runs-on: macos-15
     needs: test
     strategy:
@@ -34,32 +66,32 @@ jobs:
         arch: [arm64, x86_64]
 
     env:
-      APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
-      APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      BUILD_ARCH: ${{ matrix.arch }}
+      EXPECTED_VERSION: ${{ needs.test.outputs.base_version }}
+      SIGN: ${{ secrets.APPLE_CERT_BASE64 != '' && secrets.APPLE_CERT_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' }}
+      NOTARIZE: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Prepare paths
         run: |
           mkdir -p dist
           echo "APP_PATH=$GITHUB_WORKSPACE/dist/Rayline.app" >> "$GITHUB_ENV"
-          echo "ZIP_PATH=$GITHUB_WORKSPACE/dist/rayline-macos-${{ matrix.arch }}.zip" >> "$GITHUB_ENV"
+          echo "ZIP_PATH=$GITHUB_WORKSPACE/dist/rayline-macos-$BUILD_ARCH.zip" >> "$GITHUB_ENV"
 
       - name: Import Developer ID certificate
-        if: ${{ env.APPLE_CERT_BASE64 != '' && env.APPLE_CERT_PASSWORD != '' && env.APPLE_SIGNING_IDENTITY != '' }}
+        if: env.SIGN == 'true'
+        env:
+          APPLE_CERT_BASE64: ${{ secrets.APPLE_CERT_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
-          CERT_BASE64_FILE="$RUNNER_TEMP/apple-cert.base64"
           CERT_P12_FILE="$RUNNER_TEMP/apple-cert.p12"
           KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
-          printf '%s' "$APPLE_CERT_BASE64" > "$CERT_BASE64_FILE"
-          base64 -D -i "$CERT_BASE64_FILE" -o "$CERT_P12_FILE"
+          printf '%s' "$APPLE_CERT_BASE64" | base64 -D > "$CERT_P12_FILE"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
@@ -68,89 +100,194 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
 
       - name: Build Rayline.app
-        run: |
-          cd App
-          BUILD_ARCH=${{ matrix.arch }} \
-          APP_OUTPUT="$APP_PATH" \
-          SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" \
-          bash build.sh
+        working-directory: App
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: APP_OUTPUT="$APP_PATH" SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:--}" bash build.sh
 
-      - name: Verify binary
+      - name: Verify architecture and bundle version
         run: |
-          ls -lh "$APP_PATH/Contents/MacOS/rayline"
-          file "$APP_PATH/Contents/MacOS/rayline"
-          lipo -archs "$APP_PATH/Contents/MacOS/rayline"
-
-      - name: Create ZIP
-        run: |
-          ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
-          echo "Archive size: $(du -sh "$ZIP_PATH" | cut -f1)"
-
-      - name: Create SHA256 checksum
-        run: |
-          cd "$(dirname "$ZIP_PATH")"
-          shasum -a 256 "$(basename "$ZIP_PATH")" > "$(basename "$ZIP_PATH").sha256"
-          cat "$(basename "$ZIP_PATH").sha256"
+          for binary in rayline sing-box; do
+            lipo "$APP_PATH/Contents/MacOS/$binary" -verify_arch "$BUILD_ARCH"
+          done
+          test "$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Contents/Info.plist")" = "$EXPECTED_VERSION"
+          test "$(plutil -extract CFBundleVersion raw "$APP_PATH/Contents/Info.plist")" = "$(plutil -extract CFBundleVersion raw App/Info.plist)"
 
       - name: Notarize and staple
-        if: ${{ env.APPLE_ID != '' && env.APPLE_APP_PASSWORD != '' && env.APPLE_TEAM_ID != '' && env.APPLE_SIGNING_IDENTITY != '' }}
+        if: env.SIGN == 'true' && env.NOTARIZE == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          ditto -c -k --keepParent "$APP_PATH" "$RUNNER_TEMP/notary.zip"
           xcrun notarytool store-credentials "rayline-notary" \
             --apple-id "$APPLE_ID" \
             --password "$APPLE_APP_PASSWORD" \
             --team-id "$APPLE_TEAM_ID"
-          xcrun notarytool submit "$ZIP_PATH" --keychain-profile "rayline-notary" --wait
+          xcrun notarytool submit "$RUNNER_TEMP/notary.zip" --keychain-profile "rayline-notary" --wait
           xcrun stapler staple "$APP_PATH"
-          rm -f "$ZIP_PATH"
-          ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
-          cd "$(dirname "$ZIP_PATH")"
-          shasum -a 256 "$(basename "$ZIP_PATH")" > "$(basename "$ZIP_PATH").sha256"
 
-      - name: Upload artifact (для каждого коммита)
-        uses: actions/upload-artifact@v7
+      - name: Archive the final bundle and calculate its SHA-256
+        run: |
+          ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
+          cd dist
+          shasum -a 256 "$(basename "$ZIP_PATH")" > "$ZIP_PATH.sha256"
+
+      - uses: actions/upload-artifact@v7
         with:
           name: rayline-macos-${{ matrix.arch }}
           path: |
             ${{ env.ZIP_PATH }}
             ${{ env.ZIP_PATH }}.sha256
+          if-no-files-found: error
           retention-days: 30
+          compression-level: 0
 
-  release:
-    name: Publish Release
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: macos-15
-    needs: build
-
+  windows:
+    name: Test and package Windows x64
+    runs-on: windows-2025
+    needs: test
+    env:
+      RestoreLockedMode: 'true'
+      RELEASE_VERSION: ${{ needs.test.outputs.version }}
     steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v8
+      - uses: actions/checkout@v5
         with:
-          path: dist
-
-      - name: Flatten artifacts
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore locked test dependencies
+        run: dotnet restore Windows/Tests --locked-mode
+      - name: Run isolated tests
+        run: dotnet run --project Windows/Tests -c Release --no-restore
+      - name: Package the self-contained Windows client
+        shell: pwsh
         run: |
-          mkdir -p release
-          find dist \( -name '*.zip' -o -name '*.sha256' \) -exec mv {} release/ \;
-          ls -lh release
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+          $version = $env:RELEASE_VERSION
+          ./scripts/package_windows.ps1 -OutputDirectory "$env:RUNNER_TEMP\release" -Version $version
+      - uses: actions/upload-artifact@v7
         with:
-          files: |
-            release/*.zip
-            release/*.sha256
-          generate_release_notes: false
-          body: |
-            ## Rayline for macOS
+          name: rayline-windows-x64
+          path: |
+            ${{ runner.temp }}/release/rayline-windows-x64.zip
+            ${{ runner.temp }}/release/rayline-windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
 
-            ### Installation
-            1. Download the archive and `.sha256` checksum for your architecture:
-               - `rayline-macos-arm64.zip` for Apple Silicon
-               - `rayline-macos-x86_64.zip` for Intel
-            2. Verify the archive with `shasum -a 256 -c rayline-macos-<arch>.zip.sha256`
-            3. Unzip → drag `Rayline.app` to `/Applications`
-            4. Launch — sing-box is bundled when available, can be selected locally, or downloaded automatically
+  verify:
+    name: Verify the complete release
+    needs: [macos, windows]
+    runs-on: ubuntu-24.04
+    outputs:
+      bundle_id: ${{ steps.bundle.outputs.artifact-id }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rayline-*
+          path: dist
+          digest-mismatch: error
 
-            ### Requirements
-            - macOS 13 Ventura or newer
-            - Apple Silicon (arm64) or Intel (x86_64)
+      - name: Verify exactly three archive and checksum pairs
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import re
+          import shutil
+          import zipfile
+          from pathlib import Path
+
+          names = {"rayline-macos-arm64", "rayline-macos-x86_64", "rayline-windows-x64"}
+          root = Path("dist")
+          if {item.name for item in root.iterdir()} != names:
+              raise SystemExit("Unexpected or missing platform artifact")
+          release = Path("release")
+          release.mkdir()
+          for name in sorted(names):
+              folder = root / name
+              archive = folder / (name + ".zip")
+              checksum = folder / (archive.name + ".sha256")
+              if folder.is_symlink() or set(folder.iterdir()) != {archive, checksum}:
+                  raise SystemExit(f"Unexpected or missing file for {name}")
+              if any(item.is_symlink() or not item.is_file() for item in (archive, checksum)):
+                  raise SystemExit(f"Expected regular files for {name}")
+              with archive.open("rb") as stream:
+                  digest = hashlib.file_digest(stream, "sha256").hexdigest()
+              expected = rf"(?i:{digest}) [ *]{re.escape(archive.name)}\n?"
+              if not re.fullmatch(expected, checksum.read_text("ascii")):
+                  raise SystemExit(f"Incorrect SHA-256 or archive name for {name}")
+              with zipfile.ZipFile(archive) as package:
+                  entries = set(package.namelist())
+                  if len(entries) != len(package.infolist()) or package.testzip() is not None:
+                      raise SystemExit(f"Invalid ZIP for {name}")
+                  if name == "rayline-windows-x64":
+                      required = {"Rayline.exe", "Rayline.dll", "Rayline.Core.dll", "coreclr.dll",
+                                  "hostfxr.dll", "System.Windows.Forms.dll", "zxing.dll",
+                                  "ru/System.Windows.Forms.resources.dll", "Rayline.runtimeconfig.json"}
+                      if any(path.lower().endswith((".dat", ".pdb", ".log", "sing-box.exe")) for path in entries):
+                          raise SystemExit("Unexpected data or backend in Windows package")
+                  else:
+                      required = {"Rayline.app/Contents/Info.plist", "Rayline.app/Contents/MacOS/rayline",
+                                  "Rayline.app/Contents/MacOS/sing-box"}
+                  if not required.issubset(entries):
+                      raise SystemExit(f"Incomplete ZIP for {name}")
+              for item in (archive, checksum):
+                  shutil.copyfile(item, release / item.name)
+          PY
+
+      - name: Hand verified files to the publisher
+        id: bundle
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-release-${{ github.run_attempt }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    name: Publish one GitHub Release
+    needs: [test, verify]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Require a verified bundle ID
+        env:
+          BUNDLE_ID: ${{ needs.verify.outputs.bundle_id }}
+        run: '[[ "$BUNDLE_ID" =~ ^[0-9]+$ ]]'
+
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.verify.outputs.bundle_id }}
+          merge-multiple: true
+          path: release
+          digest-mismatch: error
+
+      - name: Create the release for the validated tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.test.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          options=(--verify-tag --title "Rayline $GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY")
+          notes="$RUNNER_TEMP/notes.md"
+          if [[ "$VERSION" == *-* ]]; then
+            options+=(--prerelease)
+            printf '%s\n\n' '**Pre-release for testing and feedback.**' > "$notes"
+          fi
+          cat >> "$notes" <<'NOTES'
+          Download the ZIP for your platform and its matching SHA-256 checksum. Verify the checksum before extracting the archive.
+
+          * **macOS 13+** — choose arm64 for Apple Silicon or x86_64 for Intel. Move Rayline.app to Applications. The app includes sing-box. Notarization depends on the signing credentials available to the build.
+          * **Windows 10/11 x64** — extract the entire folder and open Rayline.exe. The .NET runtime is included. Download sing-box in the app with SHA-256 verification or select a verified local copy.
+
+          Rayline proxies traffic from compatible applications. GUI verification is manual. Keep proxy links and subscription URLs private.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" "${options[@]}" --notes-file "$notes" \
+            release/rayline-{macos-arm64,macos-x86_64,windows-x64}.zip{,.sha256}
