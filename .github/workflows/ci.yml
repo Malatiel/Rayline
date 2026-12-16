@@ -34,6 +34,8 @@ jobs:
         run: dotnet restore Windows/Tests --locked-mode
       - name: Compile the Windows client
         run: dotnet build Windows/Client -c Release --no-restore
+      - name: Verify the embedded window and tray icons
+        run: ./Windows/Tests/AppIcon.ps1
       - name: Run isolated tests
         run: dotnet run --project Windows/Tests -c Release --no-restore
 

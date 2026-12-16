@@ -16,11 +16,14 @@ NuGet or a local feed containing the locked dependencies and runtime packs.
 dotnet restore Windows/Client --locked-mode
 dotnet restore Windows/Tests --locked-mode
 dotnet build Windows/Client -c Release --no-restore
+pwsh -File Windows/Tests/AppIcon.ps1
 dotnet run --project Windows/Tests -c Release --no-restore
 ```
 
 The client build is in `Windows/Client/bin/Release/net10.0-windows/`.
-Keep the executable, assemblies and runtime metadata together. The test
+Keep the executable, assemblies and runtime metadata together. The icon
+check uses PowerShell 7.3+ to compare the embedded images in Rayline.exe
+with AppIcon.ico at all 11 sizes without launching the client. The test
 runner references only `Core`, uses the [shared parser cases](../Tests/shared_test_cases.json)
 and works without launching the client or sing-box. It uses synthetic data,
 temporary files and a fake proxy adapter. It does exercise Windows DPAPI.

@@ -12,6 +12,8 @@ This project uses semantic versioning where possible:
 
 ### Added
 
+- Rayline Möbius app icon for macOS and Windows, including the Windows
+  tray and window icons.
 - Windows x64 preview with encrypted profiles, HTTPS subscriptions,
   tray controls, TCP latency checks and optional Windows proxy management.
 - Windows QR import from clipboard or image, bounded reconnects, Proxy Guard,

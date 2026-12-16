@@ -1,31 +1,47 @@
+<p align="center">
+  <img src="App/AppIcon.png" alt="Rayline Möbius" width="128" height="128">
+</p>
+
 # Rayline
 
-Native desktop proxy clients for **VLESS**, **VMess**, **Shadowsocks**, and **Trojan**.
-Both use [sing-box](https://github.com/SagerNet/sing-box) for the network protocols.
+Rayline is a desktop proxy client for macOS and Windows. Both versions use
+[sing-box](https://github.com/SagerNet/sing-box) for **VLESS**, **VMess**,
+**Shadowsocks** and **Trojan**.
 
-| Platform | Client | Getting started |
+## Download
+
+Open [Releases](../../releases) and choose the ZIP for your computer and
+its matching `.sha256` file. The [release workflow](docs/RELEASE_CHECKLIST.md)
+groups all three builds under one version. Older releases may only include macOS.
+
+| Platform | Archive | Getting started |
 |---|---|---|
-| macOS 13+, Apple Silicon and Intel | SwiftUI menu bar app | [Release builds](../../releases/latest) or [build from source](#build-from-source) |
-| Windows 10/11 x64 | C# / .NET 10, Windows Forms | [Windows preview and build instructions](Windows/README.md) |
+| macOS 13+ · Apple Silicon | `rayline-macos-arm64.zip` | [Mac setup](#quick-start-pre-built) |
+| macOS 13+ · Intel | `rayline-macos-x86_64.zip` | [Mac setup](#quick-start-pre-built) |
+| Windows 10/11 · x64 preview | `rayline-windows-x64.zip` | [Windows setup](Windows/README.md#setup) |
+
+The Mac app bundles sing-box. On Windows, extract the **entire** portable
+ZIP, open `Rayline.exe` and download the verified sing-box build from the
+app or select your own verified copy. The ZIP includes the .NET runtime.
 
 > **Scope:** Neither client creates a TUN interface. Only proxy-aware applications
 > are covered. macOS sets the system SOCKS5 proxy. Windows defaults to a local
 > HTTP/SOCKS5 listener with optional Windows HTTP/HTTPS proxy integration. See
 > [Traffic Coverage](docs/KNOWN_LIMITATIONS.md#traffic-coverage) before relying on it.
 
-The [release workflow](docs/RELEASE_CHECKLIST.md) builds one release per
-version. Choose `rayline-macos-arm64.zip` for Apple Silicon,
-`rayline-macos-x86_64.zip` for Intel or `rayline-windows-x64.zip` for
-Windows, plus its matching `.sha256`. Older releases may only have macOS builds.
-The portable Windows ZIP includes .NET. See the [Windows setup guide](Windows/README.md)
-for sing-box, QR import, reconnect, subscription failover and diagnostics.
-The instructions below cover macOS.
+## Windows preview
 
-![macOS 13+](https://img.shields.io/badge/macOS-13%2B-blue)
-![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-supported-green)
-![Intel](https://img.shields.io/badge/Intel-supported-green)
+- Review links, Base64 text or QR images before import. Connect once without
+  saving a profile, or save it and export the link with your own label.
+- Filter profiles by subscription, review refresh results and compare cached
+  TCP measurements. Direct latency tests reveal your IP to the tested servers.
+- Reconnect after a local backend exit, enable failover within a subscription
+  and control the connection from the tray.
+- Protect profiles and subscription URLs with Windows DPAPI. Search the
+  event log and export filtered diagnostics without profile names or endpoints.
 
----
+See the [Windows guide](Windows/README.md) for proxy recovery, network
+settings, keyboard shortcuts and [build instructions](Windows/README.md#build-and-offline-tests).
 
 ## macOS features
 
@@ -54,6 +70,8 @@ The instructions below cover macOS.
 ---
 
 ## Requirements
+
+The following requirements and build steps apply to macOS.
 
 | Requirement | Version |
 |---|---|
@@ -137,7 +155,8 @@ EXPECTED_VERSION=X.Y.Z EXPECTED_BUILD=N scripts/verify_release_artifact.sh relea
 | Shadowsocks | `ss://base64(method:password)@host:port#Name` |
 | Trojan | `trojan://password@host:port?security=tls&sni=host#Name` |
 
-URLs can be pasted directly from share links — embedded whitespace and line-breaks (introduced by some messengers) are stripped automatically before parsing.
+Paste one complete link per line. Windows treats whitespace as a separator.
+The macOS parser can also remove line breaks inside a single shared link.
 
 ---
 
@@ -238,6 +257,7 @@ See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) for the full list.
 
 ## Project documents
 
+- [Windows/README.md](Windows/README.md) — Windows setup, troubleshooting and local tests.
 - [CHANGELOG.md](CHANGELOG.md) — release notes.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — local checks and pull request rules.
 - [SECURITY.md](SECURITY.md) — vulnerability reporting and security boundaries.

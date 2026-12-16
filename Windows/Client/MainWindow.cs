@@ -12,7 +12,9 @@ internal sealed partial class MainWindow : Form
     private readonly EventLog log = new();
     private readonly List<Action> translate = [];
     private Preferences preferences;
-    private readonly NotifyIcon tray = new() { Text = "Rayline", Icon = SystemIcons.Application };
+    private readonly NotifyIcon tray = new() { Text = "Rayline" };
+    private readonly Icon? windowIcon;
+    private readonly Icon? trayIcon;
     private readonly ToolStripMenuItem trayToggle = new();
     private readonly System.Windows.Forms.Timer monitor = new() { Interval = 500 };
     private readonly System.Windows.Forms.Timer proxyMonitor = new() { Interval = 5000 };
@@ -171,6 +173,10 @@ internal sealed partial class MainWindow : Form
         proxyMonitor.Tick += (_, _) => Run(CheckProxy);
         refreshTimer.Tick += (_, _) => RefreshDue();
         Shown += (_, _) => Run(Startup);
+        windowIcon = Icon.ExtractIcon(Application.ExecutablePath, 0, SystemInformation.IconSize.Width);
+        trayIcon = Icon.ExtractIcon(Application.ExecutablePath, 0, SystemInformation.SmallIconSize.Width);
+        Icon = windowIcon ?? SystemIcons.Application;
+        tray.Icon = trayIcon ?? Icon;
         tray.Visible = true;
         ApplyAppearance();
     }
@@ -302,6 +308,8 @@ internal sealed partial class MainWindow : Form
             monitor.Dispose();
             tray.ContextMenuStrip?.Dispose();
             tray.Dispose();
+            trayIcon?.Dispose();
+            windowIcon?.Dispose();
             session?.Dispose();
         }
         base.Dispose(disposing);
