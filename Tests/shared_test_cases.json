@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared proxy parser test cases for Swift. Keep these URI fixtures stable so parser behavior remains reviewable across releases.",
+  "_comment": "Synthetic parser contract for Swift and C#. Keep URI fixtures stable across releases.",
   "parse_tests": [
     {
       "name": "vless_basic_tls",
@@ -146,6 +146,31 @@
         "valid": true,
         "security": "tls"
       }
+    },
+    {
+      "name": "mixed_case_tls_and_grpc_service",
+      "uri": "VLESS://sample@node.example:443?security=TLS&type=grpc&serviceName=svc%2Fname",
+      "expect": {
+        "valid": true,
+        "security": "tls",
+        "path": "svc/name",
+        "network": "grpc"
+      }
+    },
+    {
+      "name": "empty_password",
+      "uri": "trojan://@node.example:443",
+      "expect": { "valid": false }
+    },
+    {
+      "name": "unsupported_security",
+      "uri": "trojan://sample@node.example:443?security=unknown",
+      "expect": { "valid": false }
+    },
+    {
+      "name": "missing_cipher",
+      "uri": "ss://sample@node.example:443",
+      "expect": { "valid": false }
     },
     {
       "name": "unknown_scheme_invalid",

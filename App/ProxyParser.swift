@@ -27,7 +27,32 @@ struct ProxyConfig: Codable, Identifiable, Equatable, Sendable {
     var latencyMs:     Int?
     var latencyUpdatedAt: Date?
 
-    var isValid: Bool { !server.isEmpty && (1...65535).contains(port) }
+    var isValid: Bool { validationError == nil }
+
+    // Saved profiles bypass URI parsing. Use the same defaults and validation
+    // when building a connection from an older profiles.json.
+    var normalizedSecurity: String {
+        if security.isEmpty && proto == .trojan { return "tls" }
+        if security.isEmpty && proto == .vmess { return "none" }
+        return security.lowercased()
+    }
+
+    var validationError: ParseError? {
+        guard !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .noServer }
+        guard (1...65535).contains(port) else { return .invalidPort }
+        guard !uuid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              proto != .shadowsocks || !method.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return .invalidCredentials }
+
+        switch (proto, normalizedSecurity) {
+        case (_, "none"), (.vless, "tls"), (.vmess, "tls"), (.trojan, "tls"):
+            return nil
+        case (.vless, "reality"):
+            return pbk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .unsupportedSecurity : nil
+        default:
+            return .unsupportedSecurity
+        }
+    }
 
     /// Whether a link rebuilt from this profile would carry a secret.
     ///
@@ -51,6 +76,7 @@ struct ProxyConfig: Codable, Identifiable, Equatable, Sendable {
 
 enum ParseError: LocalizableError {
     case unknownProtocol, missingAt, invalidPort, base64Failed, noServer
+    case invalidCredentials, unsupportedSecurity
     var localizedMessage: LocalizedMessage {
         switch self {
         case .unknownProtocol: return LocalizedMessage(ru: "Неизвестный протокол (vless/vmess/ss/trojan)",
@@ -60,6 +86,12 @@ enum ParseError: LocalizableError {
         case .invalidPort:     return LocalizedMessage(ru: "Неверный порт", en: "Invalid port")
         case .base64Failed:    return LocalizedMessage(ru: "Ошибка декодирования Base64", en: "Base64 decoding failed")
         case .noServer:        return LocalizedMessage(ru: "Не указан сервер", en: "No server specified")
+        case .invalidCredentials:
+            return LocalizedMessage(ru: "Проверьте идентификатор, пароль или метод шифрования",
+                                    en: "Check the profile ID, password or cipher")
+        case .unsupportedSecurity:
+            return LocalizedMessage(ru: "Неполные или неподдерживаемые параметры защиты",
+                                    en: "Incomplete or unsupported security settings")
         }
     }
 }
@@ -72,11 +104,17 @@ enum ProxyParser {
         // Strip all whitespace/newlines — a valid proxy URL never contains them,
         // but copy-paste from messengers often introduces line breaks.
         let u = uri.components(separatedBy: .whitespacesAndNewlines).joined()
-        if u.hasPrefix("vless://")  { return try parseVless(u) }
-        if u.hasPrefix("vmess://")  { return try parseVmess(u) }
-        if u.hasPrefix("ss://")     { return try parseSS(u) }
-        if u.hasPrefix("trojan://") { return try parseTrojan(u) }
-        throw ParseError.unknownProtocol
+        guard let separator = u.range(of: "://") else { throw ParseError.unknownProtocol }
+        let profile: ProxyConfig
+        switch u[..<separator.lowerBound].lowercased() {
+        case "vless":  profile = try parseVless(u)
+        case "vmess":  profile = try parseVmess(u)
+        case "ss":     profile = try parseSS(u)
+        case "trojan": profile = try parseTrojan(u)
+        default: throw ParseError.unknownProtocol
+        }
+        if let error = profile.validationError { throw error }
+        return profile
     }
 
     // MARK: VLESS
@@ -90,19 +128,19 @@ enum ProxyParser {
         }
         var params: [String: String] = [:]
         if let r = rest.range(of: "?") {
-            params = parseQuery(String(rest[r.upperBound...]))
+            params = try parseQuery(String(rest[r.upperBound...]))
             rest   = String(rest[..<r.lowerBound])
         }
         guard let at = rest.range(of: "@") else { throw ParseError.missingAt }
-        cfg.uuid = String(rest[..<at.lowerBound])
+        cfg.uuid = String(rest[..<at.lowerBound]).removingPercentEncoding ?? ""
         try parseHostPort(String(rest[at.upperBound...]), into: &cfg)
 
         cfg.encryption    = params["encryption"]    ?? "none"
-        cfg.security      = params["security"]      ?? "none"
-        cfg.network       = params["type"]           ?? "tcp"
+        cfg.security      = params["security"]       ?? "none"
+        cfg.network       = params["type"]?.lowercased() ?? "tcp"
         cfg.sni           = params["sni"]            ?? ""
         cfg.host          = params["host"]           ?? ""
-        cfg.path          = params["path"]           ?? "/"
+        cfg.path          = (cfg.network == "grpc" ? params["serviceName"] : nil) ?? params["path"] ?? "/"
         cfg.fp            = params["fp"]             ?? ""
         cfg.pbk           = params["pbk"]            ?? ""
         cfg.shortId       = params["sid"]            ?? ""
@@ -127,6 +165,7 @@ enum ProxyParser {
             throw ParseError.base64Failed
         }
 
+        if let tls = json["tls"], !(tls is String) { throw ParseError.unsupportedSecurity }
         cfg.uuid       = jsonString(json, "id")
         cfg.server     = jsonString(json, "add")
         cfg.port       = try jsonPort(json, "port")
@@ -134,7 +173,7 @@ enum ProxyParser {
         cfg.path       = jsonString(json, "path")
         cfg.host       = jsonString(json, "host")
         cfg.sni        = jsonString(json, "sni")
-        cfg.security   = jsonString(json, "tls")
+        cfg.security   = jsonString(json, "tls").lowercased()
         cfg.fp         = jsonString(json, "fp")
         cfg.encryption = "auto"
         let ps = jsonString(json, "ps")
@@ -191,7 +230,7 @@ enum ProxyParser {
         }
         var params: [String: String] = [:]
         if let r = rest.range(of: "?") {
-            params = parseQuery(String(rest[r.upperBound...]))
+            params = try parseQuery(String(rest[r.upperBound...]))
             rest   = String(rest[..<r.lowerBound])
         }
         guard let at = rest.range(of: "@") else { throw ParseError.missingAt }
@@ -200,7 +239,7 @@ enum ProxyParser {
 
         cfg.security      = params["security"]    ?? "tls"
         cfg.sni           = params["sni"]         ?? ""
-        cfg.network       = params["type"]        ?? "tcp"
+        cfg.network       = params["type"]?.lowercased() ?? "tcp"
         cfg.path          = params["path"]        ?? "/"
         cfg.host          = params["host"]        ?? ""
         cfg.fp            = params["fp"]          ?? ""
@@ -233,14 +272,18 @@ enum ProxyParser {
         return port
     }
 
-    private static func parseQuery(_ qs: String) -> [String: String] {
+    private static func parseQuery(_ qs: String) throws -> [String: String] {
         var result: [String: String] = [:]
         for pair in qs.split(separator: "&", omittingEmptySubsequences: true) {
-            let parts = pair.split(separator: "=", maxSplits: 1)
-            if parts.count == 2 {
-                let k = String(parts[0]).removingPercentEncoding ?? String(parts[0])
-                let v = String(parts[1]).removingPercentEncoding ?? String(parts[1])
-                result[k] = v
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = String(parts[0]).removingPercentEncoding ?? String(parts[0])
+            let raw = parts.count == 2 ? String(parts[1]) : ""
+            let value = raw.removingPercentEncoding ?? raw
+            if key.lowercased() == "security" {
+                guard !value.isEmpty, result["security"] == nil else { throw ParseError.unsupportedSecurity }
+                result["security"] = value.lowercased()
+            } else if !value.isEmpty {
+                result[key] = value
             }
         }
         return result
@@ -255,7 +298,7 @@ enum ProxyParser {
     private static func decode64orURL(_ s: String) -> String {
         if let d = Data(base64Encoded: normalizeBase64(s)),
            let t = String(data: d, encoding: .utf8) { return t }
-        return s.removingPercentEncoding ?? s
+        return s.removingPercentEncoding ?? ""
     }
 
     private static func jsonString(_ json: [String: Any], _ key: String) -> String {
@@ -385,6 +428,7 @@ struct SingBoxConfig: Encodable {
 extension ProxyConfig {
 
     func toSingBoxConfig(socksPort: Int = VPNManager.socksPort) -> String {
+        guard isValid else { return "{}" }
         var proxy = singBoxOutbound()
         proxy.tag = SingBoxConfig.proxyTag
 
@@ -427,7 +471,8 @@ extension ProxyConfig {
         return json
     }
 
-    func singBoxOutbound() -> SingBoxConfig.Outbound {
+    private func singBoxOutbound() -> SingBoxConfig.Outbound {
+        let security = normalizedSecurity
         switch proto {
         case .vless:
             var outbound = SingBoxConfig.Outbound(type: "vless", server: server, server_port: port)
@@ -438,7 +483,9 @@ extension ProxyConfig {
             if useTLS {
                 var tls = SingBoxConfig.TLS(enabled: true, server_name: sni.isEmpty ? server : sni)
                 if allowInsecure { tls.insecure = true }
-                if !fp.isEmpty { tls.utls = .init(enabled: true, fingerprint: fp) }
+                if useReality || !fp.isEmpty {
+                    tls.utls = .init(enabled: true, fingerprint: fp.isEmpty ? "chrome" : fp)
+                }
                 if useReality { tls.reality = .init(enabled: true, public_key: pbk, short_id: shortId) }
                 outbound.tls = tls
             }
@@ -457,14 +504,14 @@ extension ProxyConfig {
 
         case .shadowsocks:
             var outbound = SingBoxConfig.Outbound(type: "shadowsocks", server: server, server_port: port)
-            outbound.method = method.isEmpty ? "aes-128-gcm" : method
+            outbound.method = method
             outbound.password = uuid
             return outbound
 
         case .trojan:
             var outbound = SingBoxConfig.Outbound(type: "trojan", server: server, server_port: port)
             outbound.password = uuid
-            if security == "tls" || security.isEmpty {
+            if security == "tls" {
                 var tls = SingBoxConfig.TLS(enabled: true, server_name: sni.isEmpty ? server : sni)
                 if allowInsecure { tls.insecure = true }
                 if !fp.isEmpty { tls.utls = .init(enabled: true, fingerprint: fp) }
@@ -479,8 +526,8 @@ extension ProxyConfig {
     /// Config that spreads across several profiles and lets sing-box move to a
     /// working one on its own.
     ///
-    /// Returns `nil` for fewer than two profiles: a group of one has nothing to
-    /// fail over to, and would only add recurring probe traffic for nothing.
+    /// Returns `nil` for an invalid member or fewer than two profiles. A group
+    /// of one would add recurring probe traffic without a failover target.
     /// The group carries the `proxy` tag so routing is identical to the single
     /// profile case — only what sits behind that tag changes.
     static func singBoxFailoverConfig(
@@ -488,7 +535,7 @@ extension ProxyConfig {
         socksPort: Int = VPNManager.socksPort,
         settings: FailoverSettings = .default
     ) -> String? {
-        guard profiles.count >= 2 else { return nil }
+        guard profiles.count >= 2, profiles.allSatisfy(\.isValid) else { return nil }
 
         var members: [SingBoxConfig.Outbound] = []
         var memberTags: [String] = []
@@ -596,7 +643,9 @@ extension ProxyConfig {
         params.append(("type", network))
         if !sni.isEmpty  { params.append(("sni", sni)) }
         if !host.isEmpty { params.append(("host", host)) }
-        if path != "/" && !path.isEmpty { params.append(("path", path)) }
+        if path != "/" && !path.isEmpty {
+            params.append((network == "grpc" ? "serviceName" : "path", path))
+        }
         if !fp.isEmpty   { params.append(("fp", fp)) }
         if !pbk.isEmpty  { params.append(("pbk", pbk)) }
         if !shortId.isEmpty { params.append(("sid", shortId)) }

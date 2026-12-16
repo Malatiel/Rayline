@@ -328,9 +328,7 @@ struct ContentView: View {
 
             Button {
                 Task {
-                    if vpn.state.isConnected || vpn.state.isConnecting || vpn.state.isDisconnecting {
-                        await vpn.disconnectAndWait()
-                    }
+                    await vpn.disconnectAndWait()
                     NSApplication.shared.terminate(nil)
                 }
             } label: {

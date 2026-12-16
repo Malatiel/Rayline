@@ -84,6 +84,7 @@ final class VPNManager: ObservableObject {
     private var pingTimer: Timer?
     private var connectTask: Task<Void, Never>?
     private var disconnectTask: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
     private var connectionGeneration: Int = 0
     private var proxySnapshots: [ProxySnapshot]?
     private let proxySnapshotStore: ProxySnapshotStore
@@ -109,28 +110,23 @@ final class VPNManager: ObservableObject {
         existing: [ProxySnapshot]?,
         freshlyTaken: [ProxySnapshot]
     ) -> [ProxySnapshot] {
-        guard let existing, !existing.isEmpty else { return freshlyTaken }
-        return existing
+        var originals = existing ?? []
+        for current in freshlyTaken {
+            guard let index = originals.firstIndex(where: { $0.service == current.service }) else {
+                originals.append(current)
+                continue
+            }
+            // A different endpoint selected during an outage supersedes our snapshot.
+            let saved = originals[index]
+            if !current.isRayline && (current.server != saved.server || current.port != saved.port) {
+                originals[index] = current
+            }
+        }
+        return originals
     }
 
-    private func writeSecureTextFile(_ text: String, to path: String) throws {
-        let data = Data(text.utf8)
-        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode_t(0o600))
-        guard fd >= 0 else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        defer { close(fd) }
-
-        var offset = 0
-        while offset < data.count {
-            let written = data.withUnsafeBytes { rawBuffer in
-                write(fd, rawBuffer.baseAddress!.advanced(by: offset), data.count - offset)
-            }
-            if written <= 0 {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            offset += written
-        }
+    nonisolated static func keepGuardAfterFailure(enabled: Bool, held: [ProxySnapshot]?) -> Bool {
+        enabled && held?.isEmpty == false
     }
 
     // MARK: - Init
@@ -160,7 +156,7 @@ final class VPNManager: ObservableObject {
                         "sing-box not found — click «Download»"))
         }
         if performStartupRecovery {
-            Task { [weak self] in
+            recoveryTask = Task { [weak self] in
                 await self?.recoverPreviousSessionIfNeeded()
             }
         }
@@ -170,21 +166,14 @@ final class VPNManager: ObservableObject {
 
     func connect(urlString: String) {
         startConnectTask { manager, generation in
-            if !manager.hasSingBox {
-                await manager.downloadSingBox()
-                guard manager.isCurrentConnect(generation), manager.hasSingBox else { return }
-            }
+            manager.connectGroup = []
             await manager.doConnect(urlString: urlString, generation: generation)
         }
     }
 
     func connect(config cfg: ProxyConfig, group: [ProxyConfig] = []) {
-        connectGroup = group.isEmpty ? [cfg] : group
         startConnectTask { manager, generation in
-            if !manager.hasSingBox {
-                await manager.downloadSingBox()
-                guard manager.isCurrentConnect(generation), manager.hasSingBox else { return }
-            }
+            manager.connectGroup = group.isEmpty ? [cfg] : group
             await manager.doConnectWith(config: cfg, generation: generation)
         }
     }
@@ -199,14 +188,20 @@ final class VPNManager: ObservableObject {
     private func startConnectTask(
         _ operation: @escaping @MainActor (VPNManager, Int) async -> Void
     ) {
+        guard !state.isConnected, disconnectTask == nil, !isResettingSystemProxy else { return }
         // A connect that is already under way supersedes any pending retry.
         reconnectTask?.cancel()
         reconnectTask = nil
-        connectTask?.cancel()
+        let previous = connectTask
+        previous?.cancel()
         connectionGeneration += 1
         let generation = connectionGeneration
+        state = .connecting
         connectTask = Task { [weak self] in
-            guard let self else { return }
+            // Cancellation alone cannot stop networksetup calls already in flight.
+            await previous?.value
+            await self?.recoveryTask?.value
+            guard let self, self.isCurrentConnect(generation) else { return }
             await operation(self, generation)
             if self.connectionGeneration == generation {
                 self.connectTask = nil
@@ -221,19 +216,11 @@ final class VPNManager: ObservableObject {
     private func doConnect(urlString: String, generation: Int) async {
         let L = LanguageManager.shared
         guard isCurrentConnect(generation) else { return }
-        state = .connecting
         addLog(L.t("Разбор ссылки…", "Parsing link…"))
 
         let cfg: ProxyConfig
         do {
             cfg = try ProxyParser.parse(urlString)
-            guard cfg.isValid else {
-                if isCurrentConnect(generation) {
-                    setState(.error(L.t("Неверная ссылка (нет сервера/порта)",
-                                        "Invalid link (no server or port)")))
-                }
-                return
-            }
         } catch {
             if isCurrentConnect(generation) {
                 setState(.error(error.localizedDescription))
@@ -246,7 +233,18 @@ final class VPNManager: ObservableObject {
     private func doConnectWith(config cfg: ProxyConfig, generation: Int) async {
         let L = LanguageManager.shared
         guard isCurrentConnect(generation) else { return }
-        state = .connecting
+        guard cfg.isValid else {
+            setState(.error(L.t("Недопустимый профиль", "Invalid proxy profile")))
+            return
+        }
+        if !hasSingBox {
+            await downloadSingBox()
+            guard isCurrentConnect(generation), hasSingBox else { return }
+        }
+        guard let sbPath = findSingBox() else {
+            setState(.error(L.t("sing-box не найден", "sing-box not found")))
+            return
+        }
         config = cfg
 
         // A failover group only makes sense with somewhere to fail over to;
@@ -260,41 +258,24 @@ final class VPNManager: ObservableObject {
                        "Server failover: \(connectGroup.count) profiles in the group"))
         }
         let json = failoverJSON ?? cfg.toSingBoxConfig()
-        do {
-            try FileManager.default.createDirectory(at: Self.installDir,
-                                                     withIntermediateDirectories: true)
-            try writeSecureTextFile(json, to: configPath)
-            addLog("Config → \(configPath)")
-        } catch {
-            if isCurrentConnect(generation) {
-                setState(.error(L.t("Не удалось записать конфиг: \(error.localizedDescription)",
-                                    "Failed to write config: \(error.localizedDescription)")))
-            }
-            return
-        }
-
-        guard let sbPath = findSingBox() else {
-            if isCurrentConnect(generation) {
-                setState(.error(L.t("sing-box не найден", "sing-box not found")))
-            }
-            return
-        }
         addLog("sing-box: \(sbPath)")
-        stopProcess()
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: sbPath)
         proc.arguments     = ["run", "-c", configPath]
 
-        let logFile = Self.installDir.appendingPathComponent("singbox.log").path
-        FileManager.default.createFile(atPath: logFile, contents: nil,
-                                       attributes: [.posixPermissions: 0o600])
-        if let fh = FileHandle(forWritingAtPath: logFile) {
+        let logFile = Self.installDir.appendingPathComponent("singbox.log")
+        defer {
+            if !state.isConnected { removeGeneratedConfig() }
+        }
+        do {
+            try SecureFile.write(Data(json.utf8), to: URL(fileURLWithPath: configPath))
+            try SecureFile.write(Data(), to: logFile)
+            let fh = try FileHandle(forWritingTo: logFile)
             proc.standardOutput = fh
             proc.standardError  = fh
-        }
-
-        do { try proc.run() } catch {
+            try proc.run()
+        } catch {
             if isCurrentConnect(generation) {
                 setState(.error(L.t("Не удалось запустить sing-box: \(error.localizedDescription)",
                                     "Failed to start sing-box: \(error.localizedDescription)")))
@@ -304,16 +285,16 @@ final class VPNManager: ObservableObject {
         process = proc
         proc.terminationHandler = { [weak self] terminatedProc in
             Task { @MainActor [weak self] in
-                guard let self,
-                      self.process?.processIdentifier == terminatedProc.processIdentifier,
-                      self.state.isConnected || self.state.isConnecting else { return }
+                // While connecting, the task below owns rollback and must await
+                // any pending system writes before attempting restoration.
+                guard let self, self.process === terminatedProc, self.state.isConnected else { return }
                 self.handleUnexpectedDisconnect()
             }
         }
         addLog("sing-box PID=\(proc.processIdentifier)")
 
         // Start tailing the log file so sing-box output appears in UI
-        startLogTail(path: logFile)
+        startLogTail(path: logFile.path)
 
         let ready = await waitForSocksPort(timeout: Self.socksReadyTimeout, process: proc)
         guard isCurrentConnect(generation) else {
@@ -335,51 +316,32 @@ final class VPNManager: ObservableObject {
             return
         }
 
-        let proxyResult = await Task.detached(priority: .utility) {
-            enableSystemProxy(port: Self.socksPort)
-        }.value
-        // `enableSystemProxy` snapshots whatever is configured right now. After a
-        // Proxy Guard drop that is still *our* proxy (127.0.0.1:socksPort), not
-        // the user's own settings, so the fresh snapshot must not replace the one
-        // we are already holding — otherwise a later disconnect would "restore"
-        // the user onto a proxy that is no longer running.
-        let snapshotsToKeep = Self.snapshotToRetain(
-            existing: proxySnapshots,
-            freshlyTaken: proxyResult.snapshots
-        )
-        proxySnapshots = snapshotsToKeep
+        let held = proxySnapshots
+        let store = proxySnapshotStore
         do {
-            try proxySnapshotStore.save(snapshotsToKeep)
+            let result = try await Task.detached(priority: .utility) {
+                try SystemProxy.live.enable(retaining: held, store: store)
+            }.value
+            proxySnapshots = result.snapshots
+            guard isCurrentConnect(generation), proc.isRunning, result.failures.isEmpty else {
+                // Manual disconnect waits for this attempt and restores the snapshot itself.
+                if !Self.keepGuardAfterFailure(enabled: killSwitchEnabled, held: held) {
+                    await restoreHeldProxy()
+                }
+                cleanupCancelledConnect(process: proc)
+                if isCurrentConnect(generation) {
+                    let detail = result.failures.joined(separator: ", ")
+                    setState(.error(L.t("Не удалось применить системный proxy. \(detail)",
+                                        "Failed to apply system proxy. \(detail)")))
+                }
+                return
+            }
         } catch {
-            addLog(L.t("⚠ Не удалось сохранить состояние системного proxy: \(error.localizedDescription)",
-                       "⚠ Failed to save system proxy state: \(error.localizedDescription)"))
-        }
-        guard isCurrentConnect(generation) else {
-            let restoreFailures = await Task.detached(priority: .utility) {
-                restoreSystemProxy(snapshotsToKeep)
-            }.value
-            if restoreFailures.isEmpty {
-                proxySnapshotStore.clear()
-            }
             cleanupCancelledConnect(process: proc)
-            return
-        }
-        let proxyFailures = proxyResult.failures
-        if !proxyFailures.isEmpty {
-            let detail = proxyFailures.joined(separator: "; ")
-            addLog(L.t("⚠ Не удалось настроить системный proxy: \(detail)",
-                       "⚠ Failed to set system proxy: \(detail)"))
-            let restoreFailures = await Task.detached(priority: .utility) {
-                restoreSystemProxy(snapshotsToKeep)
-            }.value
-            if restoreFailures.isEmpty {
-                proxySnapshotStore.clear()
+            if isCurrentConnect(generation) {
+                setState(.error(L.t("Не удалось сохранить состояние proxy: \(error.localizedDescription)",
+                                    "Failed to save proxy state: \(error.localizedDescription)")))
             }
-            proxySnapshots = nil
-            stopProcess()
-            stopLogTail()
-            setState(.error(L.t("Не удалось применить системный proxy",
-                                "Failed to apply system proxy")))
             return
         }
         addLog(L.t("Подключено! SOCKS5 127.0.0.1:\(Self.socksPort)",
@@ -393,17 +355,19 @@ final class VPNManager: ObservableObject {
     // MARK: - Disconnect
 
     func disconnect() {
-        // Disconnecting by hand ends the retry sequence outright: the user has
-        // said they want to be off, so a pending attempt must not revive it.
+        guard disconnectTask == nil else { return }
         reconnectTask?.cancel()
         reconnectTask = nil
         reconnectAttempt = 0
         connectedAt = nil
-        connectTask?.cancel()
+        let pending = connectTask
+        pending?.cancel()
         connectTask = nil
         connectionGeneration += 1
-        guard disconnectTask == nil else { return }
+        state = .disconnecting
         disconnectTask = Task { [weak self] in
+            await pending?.value
+            await self?.recoveryTask?.value
             await self?.performDisconnect()
         }
     }
@@ -417,44 +381,56 @@ final class VPNManager: ObservableObject {
         stopPing()
         stopLogTail()
         stopProcess()
-        state = .disconnecting
         let L = LanguageManager.shared
-        let snapshots = proxySnapshots
-        let failures = await Task.detached(priority: .utility) {
-            restoreSystemProxy(snapshots)
-        }.value
-        if !failures.isEmpty {
-            addLog(L.t("⚠ Не удалось снять системный proxy: \(failures.joined(separator: "; "))",
-                       "⚠ Failed to clear system proxy: \(failures.joined(separator: "; "))"))
-        } else {
-            proxySnapshotStore.clear()
-        }
-        proxySnapshots = nil
-        try? FileManager.default.removeItem(atPath: configPath)
+        let restored = await restoreHeldProxy()
+        removeGeneratedConfig()
         config = nil
-        state  = .disconnected
-        addLog(L.t("Отключено", "Disconnected"))
+        connectGroup = []
+        if restored {
+            state = .disconnected
+            addLog(L.t("Отключено", "Disconnected"))
+        } else {
+            setState(.error(L.t("Не удалось восстановить системный proxy",
+                                "Failed to restore system proxy")))
+        }
         disconnectTask = nil
+    }
+
+    @discardableResult
+    private func restoreHeldProxy() async -> Bool {
+        guard let snapshots = proxySnapshots, !snapshots.isEmpty else { return true }
+        let store = proxySnapshotStore
+        let L = LanguageManager.shared
+        do {
+            let failures = try await Task.detached(priority: .utility) {
+                try SystemProxy.live.restore(snapshots, store: store)
+            }.value
+            guard failures.isEmpty else {
+                addLog(L.t("⚠ Не удалось восстановить proxy: \(failures.joined(separator: "; "))",
+                           "⚠ Failed to restore proxy: \(failures.joined(separator: "; "))"))
+                return false
+            }
+            proxySnapshots = nil
+            return true
+        } catch {
+            addLog(L.t("⚠ Не удалось удалить состояние proxy: \(error.localizedDescription)",
+                       "⚠ Failed to remove proxy state: \(error.localizedDescription)"))
+            return false
+        }
     }
 
     private func handleUnexpectedDisconnect() {
         let L = LanguageManager.shared
-        // Only a connection that was actually established is worth retrying.
-        // A failure while still connecting usually means bad credentials or a
-        // bad config, which retrying would only hide behind a loop.
-        let wasConnected = state.isConnected
         let uptime = connectedAt.map { Date().timeIntervalSince($0) } ?? 0
+        connectionGeneration += 1
         connectedAt = nil
         stopPing()
         stopLogTail()
         process = nil
-        disconnectTask = nil
+        removeGeneratedConfig()
 
         if killSwitchEnabled {
-            // Keep system proxy active → traffic fails → no leaks
-            // Keep the snapshot too: a later manual disconnect can restore
-            // the user's previous SOCKS settings after the guard state.
-            try? FileManager.default.removeItem(atPath: self.configPath)
+            // Keep the original snapshot for a manual disconnect or reconnect.
             addLog(L.t(
                 "⚠️ Прокси-защита: соединение оборвалось — системный прокси оставлен включённым",
                 "⚠️ Proxy Guard: connection lost — system proxy kept active"
@@ -464,28 +440,13 @@ final class VPNManager: ObservableObject {
                 "Proxy Guard: connection lost"
             )))
         } else {
-            let snapshots = proxySnapshots
-            let snapshotStore = proxySnapshotStore
-            proxySnapshots = nil
-            Task.detached(priority: .utility) {
-                let failures = restoreSystemProxy(snapshots)
-                if !failures.isEmpty {
-                    await MainActor.run { [weak self] in
-                        self?.addLog(L.t("⚠ Не удалось снять proxy: \(failures.joined(separator: "; "))",
-                                         "⚠ Failed to clear proxy: \(failures.joined(separator: "; "))"))
-                    }
-                } else {
-                    snapshotStore.clear()
-                }
+            recoveryTask = Task { [weak self] in
+                _ = await self?.restoreHeldProxy()
             }
-            try? FileManager.default.removeItem(atPath: self.configPath)
-            addLog(L.t("Соединение оборвалось", "Connection lost"))
             setState(.error(L.t("Соединение оборвалось", "Connection lost")))
         }
 
-        if wasConnected {
-            scheduleReconnect(afterUptime: uptime)
-        }
+        scheduleReconnect(afterUptime: uptime)
     }
 
     /// Queues one retry of the profile that just dropped.
@@ -525,7 +486,7 @@ final class VPNManager: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             // A manual disconnect during the wait bumps the generation, and it
             // must win over a retry that was queued before the user acted.
-            guard self.connectionGeneration == generation else { return }
+            guard self.connectionGeneration == generation, self.autoReconnectEnabled else { return }
             // Drop the reference before connecting: `connect` cancels any
             // pending retry, which would otherwise be this very task.
             self.reconnectTask = nil
@@ -536,39 +497,37 @@ final class VPNManager: ObservableObject {
     private func recoverPreviousSessionIfNeeded() async {
         let L = LanguageManager.shared
         let startupConfigPath = configPath
-        let stoppedProcesses = await Task.detached(priority: .utility) {
-            StaleSingBoxCleaner(configPath: startupConfigPath).terminateStaleProcesses()
-        }.value
-
-        if !stoppedProcesses.isEmpty {
-            addLog(L.t("Остановлен зависший sing-box после предыдущего запуска",
-                       "Stopped stale sing-box from previous run"))
+        if let executablePath = findSingBox() {
+            let stopped = await Task.detached(priority: .utility) {
+                StaleSingBoxCleaner(configPath: startupConfigPath, executablePath: executablePath)
+                    .terminateStaleProcesses()
+            }.value
+            if !stopped.isEmpty {
+                addLog(L.t("Остановлен зависший sing-box после предыдущего запуска",
+                           "Stopped stale sing-box from previous run"))
+            }
         }
 
-        let snapshots: [ProxySnapshot]
+        removeGeneratedConfig()
         do {
-            snapshots = try proxySnapshotStore.load()
+            let snapshots = try proxySnapshotStore.load()
+            guard !snapshots.isEmpty else { return }
+            proxySnapshots = snapshots
         } catch {
             addLog(L.t("⚠ Не удалось прочитать сохранённое состояние proxy: \(error.localizedDescription)",
                        "⚠ Failed to read saved proxy state: \(error.localizedDescription)"))
-            proxySnapshotStore.clear()
             return
         }
 
-        guard !snapshots.isEmpty else { return }
-
-        addLog(L.t("Восстановление системного proxy после предыдущего запуска…",
-                   "Restoring system proxy after previous run…"))
-        let failures = await Task.detached(priority: .utility) {
-            restoreSystemProxy(snapshots)
-        }.value
-        if failures.isEmpty {
+        if await restoreHeldProxy() {
             addLog(L.t("Системный proxy восстановлен", "System proxy restored"))
-            proxySnapshotStore.clear()
-            try? FileManager.default.removeItem(atPath: configPath)
-        } else {
-            addLog(L.t("⚠ Не удалось восстановить proxy: \(failures.joined(separator: "; "))",
-                       "⚠ Failed to restore proxy: \(failures.joined(separator: "; "))"))
+        }
+    }
+
+    private func removeGeneratedConfig() {
+        if unlink(configPath) != 0 && errno != ENOENT {
+            addLog(LanguageManager.shared.t("⚠ Не удалось удалить конфигурацию sing-box",
+                                            "⚠ Failed to remove sing-box configuration"))
         }
     }
 
@@ -583,14 +542,46 @@ final class VPNManager: ObservableObject {
         "darwin-amd64": "ba5ee4d4630b6cb36c24f0f33d7f9b790b185eceebc74818ca6ff1283bd5e94b",
     ]
 
-    private static func sha256Hex(of fileURL: URL) throws -> String {
-        let data = try Data(contentsOf: fileURL)
+    private nonisolated static func sha256Hex(of fileURL: URL) throws -> String {
+        let data = try Data(contentsOf: fileURL, options: .mappedIfSafe)
+        guard let length = CC_LONG(exactly: data.count) else { throw SingBoxDownloadError.checksumMismatch }
         let digest = data.withUnsafeBytes { buf -> [UInt8] in
             var hash = [UInt8](repeating: 0, count: 32)
-            CC_SHA256(buf.baseAddress, CC_LONG(buf.count), &hash)
+            CC_SHA256(buf.baseAddress, length, &hash)
             return hash
         }
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated static func installSingBoxArchive(
+        _ archive: URL, in directory: URL, expectedHash: String?,
+        extract: (URL) throws -> Int32
+    ) throws {
+        guard let expectedHash, try sha256Hex(of: archive) == expectedHash else {
+            throw SingBoxDownloadError.checksumMismatch
+        }
+
+        // A pre-existing executable must never turn a failed extraction into
+        // success. Only publish the newly extracted file after every check.
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let staging = directory.appendingPathComponent(".install-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: staging, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: staging) }
+        let file = staging.appendingPathComponent("sing-box")
+        guard try extract(staging) == 0,
+              let attributes = try? manager.attributesOfItem(atPath: file.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              ((attributes[.size] as? NSNumber)?.int64Value ?? 0) > 0,
+              (attributes[.referenceCount] as? NSNumber)?.intValue == 1 else {
+            throw SingBoxDownloadError.extractFailed
+        }
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        let destination = directory.appendingPathComponent("sing-box")
+        guard rename(file.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     func downloadSingBox() async {
@@ -611,46 +602,28 @@ final class VPNManager: ObservableObject {
                        "Version: \(tag), arch: \(archKey)"))
 
             // 1. Download tarball
-            let (tmpURL, _) = try await URLSession.shared.download(from: dlURL)
+            let (tmpURL, response) = try await URLSession.shared.download(from: dlURL)
+            defer { _ = unlink(tmpURL.path) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw URLError(.badServerResponse)
+            }
 
             // 2. Verify SHA256 checksum
             downloadStatus = L.t("Проверка контрольной суммы…", "Verifying checksum…")
-            let actualHash = try Self.sha256Hex(of: tmpURL)
-            if let expectedHash = Self.singBoxChecksums[archKey] {
-                guard actualHash == expectedHash else {
-                    addLog(L.t("SHA256 не совпадает!\n  ожидалось: \(expectedHash)\n  получено:  \(actualHash)",
-                               "SHA256 mismatch!\n  expected: \(expectedHash)\n  got:      \(actualHash)"))
-                    throw SingBoxDownloadError.checksumMismatch
-                }
-                addLog(L.t("SHA256 ✓", "SHA256 ✓"))
-            } else {
-                addLog(L.t("⚠ Нет эталонного SHA256 для \(archKey) — пропуск проверки",
-                           "⚠ No reference SHA256 for \(archKey) — skipping verification"))
-            }
-
-            downloadStatus = L.t("Установка…", "Installing…")
-
-            // 3. Extract on background thread
+            let expectedHash = Self.singBoxChecksums[archKey]
             let installDir = Self.installDir
             try await Task.detached(priority: .utility) {
-                let dir = installDir
-                try FileManager.default.createDirectory(at: dir,
-                                                        withIntermediateDirectories: true)
-                let tar = Process()
-                tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-                tar.arguments = ["-xzf", tmpURL.path,
-                                 "-C",   dir.path,
-                                 "--strip-components=1"]
-                try tar.run()
-                tar.waitUntilExit()
-
-                let binary = dir.appendingPathComponent("sing-box")
-                guard FileManager.default.fileExists(atPath: binary.path) else {
-                    throw SingBoxDownloadError.extractFailed
+                try Self.installSingBoxArchive(tmpURL, in: installDir, expectedHash: expectedHash) { staging in
+                    let tar = Process()
+                    tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+                    tar.arguments = ["-xzf", tmpURL.path, "-C", staging.path, "--strip-components=1",
+                                     "sing-box-\(version)-\(archKey)/sing-box"]
+                    try tar.run()
+                    tar.waitUntilExit()
+                    return tar.terminationReason == .exit ? tar.terminationStatus : -1
                 }
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: 0o755], ofItemAtPath: binary.path)
             }.value
+            addLog("SHA256 ✓")
 
             let installedPath = Self.installDir.appendingPathComponent("sing-box").path
             addLog("sing-box установлен: \(installedPath)")
@@ -675,8 +648,12 @@ final class VPNManager: ObservableObject {
     private func startPing(host: String, port: Int) {
         stopPing()
         measureRTT(host: host, port: port)
+        let generation = connectionGeneration
         pingTimer = Timer.scheduledTimer(withTimeInterval: Self.pingInterval, repeats: true) { [weak self] _ in
-            DispatchQueue.main.async { self?.measureRTT(host: host, port: port) }
+            DispatchQueue.main.async {
+                guard let self, self.connectionGeneration == generation else { return }
+                self.measureRTT(host: host, port: port)
+            }
         }
     }
 
@@ -684,6 +661,8 @@ final class VPNManager: ObservableObject {
         pingTimer?.invalidate(); pingTimer = nil
         pingMs = nil; packetsSent = 0; packetsRecv = 0
         // The previous verdict describes a tunnel that no longer exists.
+        lastPingUpdate = nil
+        isVerifyingTunnel = false
         tunnelVerified = nil
     }
 
@@ -703,6 +682,7 @@ final class VPNManager: ObservableObject {
     func verifyTunnel() {
         guard state.isConnected, !isVerifyingTunnel else { return }
         isVerifyingTunnel = true
+        let generation = connectionGeneration
         let L = LanguageManager.shared
 
         Task { [weak self] in
@@ -710,7 +690,7 @@ final class VPNManager: ObservableObject {
                 socksPort: Self.socksPort,
                 timeout: Self.tunnelVerifyTimeout
             )
-            guard let self else { return }
+            guard let self, self.connectionGeneration == generation else { return }
             self.isVerifyingTunnel = false
             // A disconnect may have landed while the probe was in flight.
             guard self.state.isConnected else { return }
@@ -729,10 +709,11 @@ final class VPNManager: ObservableObject {
     }
 
     private func measureRTT(host: String, port: Int) {
+        let generation = connectionGeneration
         packetsSent += 1
         Task { [weak self] in
             let ms = await TCPProbe.measure(host: host, port: port, timeout: Self.pingTimeout)
-            guard let self, let ms else { return }
+            guard let self, self.connectionGeneration == generation, let ms else { return }
             self.pingMs = ms
             self.packetsRecv += 1
             self.lastPingUpdate = Date()
@@ -744,7 +725,7 @@ final class VPNManager: ObservableObject {
     /// Poll TCP connect to the local SOCKS port until it accepts or timeout expires.
     private func waitForSocksPort(timeout: Double, process proc: Process) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline && proc.isRunning {
+        while !Task.isCancelled && Date() < deadline && proc.isRunning {
             if await TCPProbe.measure(host: "127.0.0.1", port: Self.socksPort, timeout: Self.socksProbeTimeout) != nil {
                 return true
             }
@@ -762,16 +743,9 @@ final class VPNManager: ObservableObject {
     }
 
     private func cleanupCancelledConnect(process proc: Process) {
+        guard process === proc else { return }
         stopLogTail()
-        if proc.isRunning {
-            proc.terminate()
-        }
-        if process?.processIdentifier == proc.processIdentifier {
-            process = nil
-        }
-        if state.isConnecting {
-            state = .disconnected
-        }
+        stopProcess()
     }
 
     // MARK: - Log tailing
@@ -856,27 +830,34 @@ final class VPNManager: ObservableObject {
         }
         guard !isResettingSystemProxy else { return }
 
+        reconnectTask?.cancel()
+        reconnectTask = nil
         isResettingSystemProxy = true
         addLog(L.t("Сброс системного SOCKS proxy…",
                    "Resetting system SOCKS proxy…"))
 
-        Task { [weak self] in
-            let failures = await Task.detached(priority: .utility) {
-                disableSystemProxyForAllServices()
-            }.value
-
+        let previous = recoveryTask
+        recoveryTask = Task { [weak self] in
+            await previous?.value
             guard let self else { return }
-            self.isResettingSystemProxy = false
-            if failures.isEmpty {
+            defer { self.isResettingSystemProxy = false }
+            do {
+                let failures = try await Task.detached(priority: .utility) {
+                    try SystemProxy.live.disableAll()
+                }.value
+                guard failures.isEmpty else {
+                    let detail = failures.joined(separator: ", ")
+                    self.setState(.error(L.t("Не удалось сбросить системный proxy: \(detail)",
+                                             "Failed to reset system proxy: \(detail)")))
+                    return
+                }
+                try self.proxySnapshotStore.clear()
                 self.proxySnapshots = nil
-                self.proxySnapshotStore.clear()
                 self.addLog(L.t("Системный SOCKS proxy сброшен",
                                 "System SOCKS proxy reset"))
-            } else {
-                self.addLog(L.t("⚠ Не удалось сбросить системный proxy: \(failures.joined(separator: "; "))",
-                                "⚠ Failed to reset system proxy: \(failures.joined(separator: "; "))"))
-                self.setState(.error(L.t("Не удалось сбросить системный proxy",
-                                         "Failed to reset system proxy")))
+            } catch {
+                self.setState(.error(L.t("Не удалось сбросить системный proxy: \(error.localizedDescription)",
+                                         "Failed to reset system proxy: \(error.localizedDescription)")))
             }
         }
     }
@@ -939,7 +920,7 @@ final class VPNManager: ObservableObject {
 
 // MARK: - Download error
 
-enum SingBoxDownloadError: LocalizableError {
+enum SingBoxDownloadError: LocalizableError, Equatable {
     case extractFailed, checksumMismatch
     var localizedMessage: LocalizedMessage {
         switch self {
@@ -957,145 +938,116 @@ struct ProxySnapshot: Sendable, Codable, Equatable {
     let enabled: Bool
     let server: String
     let port: String
+
+    var isRayline: Bool { server == "127.0.0.1" && port == String(VPNManager.socksPort) }
 }
 
-private func allNetworkServices() -> [String] {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
-    p.arguments = ["-listallnetworkservices"]
-    let pipe = Pipe()
-    p.standardOutput = pipe
-    p.standardError  = FileHandle.nullDevice
-    try? p.run(); p.waitUntilExit()
-    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    let services = out.split(separator: "\n")
-        .map(String.init)
-        .filter { !$0.hasPrefix("*") && !$0.contains("asterisk") && !$0.isEmpty }
-    return services.isEmpty ? ["Wi-Fi"] : services
-}
+/// Keep all reads and writes in one transaction on a worker task. Tests supply
+/// a fake networksetup command so they cannot touch the host's network settings.
+struct SystemProxy {
+    let run: ([String]) -> (Int32, String)
 
-private func networkSetupOutput(_ args: [String]) -> (Int32, String, String) {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
-    p.arguments     = args
-    let outPipe = Pipe()
-    let errPipe = Pipe()
-    p.standardOutput = outPipe
-    p.standardError  = errPipe
-    do {
-        try p.run()
-    } catch {
-        return (-1, "", error.localizedDescription)
-    }
-    p.waitUntilExit()
-    let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(),
-                     encoding: .utf8) ?? ""
-    let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(),
-                     encoding: .utf8)?
-        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    return (p.terminationStatus, out, err)
-}
-
-/// Runs networksetup with the given arguments directly — no shell, no injection risk.
-/// Returns (terminationStatus, stderrOutput).
-private func networkSetup(_ args: [String]) -> (Int32, String) {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
-    p.arguments     = args
-    p.standardOutput = FileHandle.nullDevice
-    let errPipe = Pipe()
-    p.standardError  = errPipe
-    do {
-        try p.run()
-    } catch {
-        return (-1, error.localizedDescription)
-    }
-    p.waitUntilExit()
-    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-    let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    return (p.terminationStatus, errStr)
-}
-
-private func valueAfterColon(in line: String) -> String {
-    guard let colon = line.firstIndex(of: ":") else { return "" }
-    return String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
-private func readProxySnapshot(service: String) -> ProxySnapshot {
-    let (status, output, _) = networkSetupOutput(["-getsocksfirewallproxy", service])
-    guard status == 0 else {
-        return ProxySnapshot(service: service, enabled: false, server: "", port: "")
-    }
-
-    var enabled = false
-    var server = ""
-    var port = ""
-    for line in output.split(separator: "\n").map(String.init) {
-        if line.hasPrefix("Enabled:") {
-            enabled = valueAfterColon(in: line).lowercased().hasPrefix("yes")
-        } else if line.hasPrefix("Server:") {
-            server = valueAfterColon(in: line)
-        } else if line.hasPrefix("Port:") {
-            port = valueAfterColon(in: line)
+    static let live = SystemProxy { args in
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
+        process.arguments = args
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do {
+            try process.run()
+        } catch {
+            return (-1, error.localizedDescription)
         }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
-    return ProxySnapshot(service: service, enabled: enabled, server: server, port: port)
-}
 
-private func enableSystemProxy(port: Int = VPNManager.socksPort) -> (failures: [String], snapshots: [ProxySnapshot]) {
-    var failures: [String] = []
-    let services = allNetworkServices()
-    let snapshots = services.map(readProxySnapshot)
+    private func services() throws -> [String] {
+        let (status, output) = run(["-listallnetworkservices"])
+        let names = output.split(separator: "\n").map(String.init)
+            .filter { !$0.hasPrefix("*") && !$0.hasPrefix("An asterisk (*)") }
+        guard status == 0, !names.isEmpty else { throw ProxyReadError() }
+        return names
+    }
 
-    for svc in services {
-        let (s1, e1) = networkSetup(["-setsocksfirewallproxy", svc, "127.0.0.1", "\(port)"])
-        let (s2, e2) = networkSetup(["-setsocksfirewallproxystate", svc, "on"])
-        if s1 != 0 || s2 != 0 {
-            failures.append("\(svc): \(e1) \(e2)".trimmingCharacters(in: .whitespaces))
+    private func snapshot(service: String) throws -> ProxySnapshot {
+        let (status, output) = run(["-getsocksfirewallproxy", service])
+        guard status == 0 else { throw ProxyReadError() }
+
+        var fields: [String: String] = [:]
+        for line in output.split(separator: "\n") {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = String(line[..<colon])
+            fields[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
+        // networksetup cannot export a stored password for later restoration.
+        guard let enabled = fields["Enabled"]?.lowercased(), ["yes", "no"].contains(enabled),
+              let server = fields["Server"], let port = fields["Port"],
+              ["0", "no"].contains(fields["Authenticated Proxy Enabled"]?.lowercased() ?? "0"),
+              (enabled == "no" && server.isEmpty && (port.isEmpty || port == "0")) ||
+                (!server.isEmpty && (1...65535).contains(Int(port) ?? 0)) else {
+            throw ProxyReadError()
+        }
+        return ProxySnapshot(service: service, enabled: enabled == "yes", server: server, port: port)
     }
-    return (failures, snapshots)
-}
 
-private func restoreSystemProxy(_ snapshots: [ProxySnapshot]?) -> [String] {
-    var failures: [String] = []
-    guard let snapshots else {
+    func enable(retaining existing: [ProxySnapshot]?, store: ProxySnapshotStore) throws
+        -> (snapshots: [ProxySnapshot], failures: [String]) {
+        let previous = try existing ?? store.load()
+        let names = try services()
+        let fresh = try names.map { try snapshot(service: $0) }
+        let snapshots = VPNManager.snapshotToRetain(existing: previous, freshlyTaken: fresh)
+        // Persist before touching even the first service. A crash or failed
+        // write must leave either the old settings or a usable recovery file.
+        try store.save(snapshots)
+        var failures: [String] = []
+        for name in names {
+            if run(["-setsocksfirewallproxy", name, "127.0.0.1", "\(VPNManager.socksPort)"]).0 != 0 ||
+                run(["-setsocksfirewallproxystate", name, "on"]).0 != 0 {
+                failures.append(name)
+                break
+            }
+        }
+        return (snapshots, failures)
+    }
+
+    func restore(_ snapshots: [ProxySnapshot], store: ProxySnapshotStore) throws -> [String] {
+        var failures: [String] = []
+        for saved in snapshots {
+            guard let current = try? snapshot(service: saved.service) else {
+                failures.append(saved.service)
+                continue
+            }
+            // Respect a manual switch to another endpoint while Rayline was
+            // running. Also tolerate retries after only the endpoint was restored.
+            let sameEndpoint = current.server == saved.server && current.port == saved.port
+            guard current != saved, current.isRayline || sameEndpoint else { continue }
+            if !sameEndpoint && !saved.server.isEmpty {
+                guard (1...65535).contains(Int(saved.port) ?? 0),
+                      run(["-setsocksfirewallproxy", saved.service, saved.server, saved.port]).0 == 0 else {
+                    failures.append(saved.service)
+                    continue
+                }
+            }
+            if (saved.enabled && saved.server.isEmpty) ||
+                run(["-setsocksfirewallproxystate", saved.service, saved.enabled ? "on" : "off"]).0 != 0 {
+                failures.append(saved.service)
+            }
+        }
+        if failures.isEmpty { try store.clear() }
         return failures
     }
 
-    for snapshot in snapshots {
-        if snapshot.enabled {
-            guard !snapshot.server.isEmpty, !snapshot.port.isEmpty else {
-                failures.append("\(snapshot.service): saved proxy endpoint is empty")
-                continue
-            }
-            let (s1, e1) = networkSetup([
-                "-setsocksfirewallproxy",
-                snapshot.service,
-                snapshot.server,
-                snapshot.port
-            ])
-            let (s2, e2) = networkSetup(["-setsocksfirewallproxystate", snapshot.service, "on"])
-            if s1 != 0 || s2 != 0 {
-                failures.append("\(snapshot.service): \(e1) \(e2)".trimmingCharacters(in: .whitespaces))
-            }
-        } else {
-            let (s, e) = networkSetup(["-setsocksfirewallproxystate", snapshot.service, "off"])
-            if s != 0 {
-                failures.append("\(snapshot.service): \(e)")
-            }
-        }
+    func disableAll() throws -> [String] {
+        try services().filter { run(["-setsocksfirewallproxystate", $0, "off"]).0 != 0 }
     }
-    return failures
 }
 
-private func disableSystemProxyForAllServices() -> [String] {
-    var failures: [String] = []
-    for service in allNetworkServices() {
-        let (status, error) = networkSetup(["-setsocksfirewallproxystate", service, "off"])
-        if status != 0 {
-            failures.append("\(service): \(error)")
-        }
-    }
-    return failures
+private struct ProxyReadError: LocalizableError {
+    let localizedMessage = LocalizedMessage(
+        ru: "Не удалось прочитать настройки SOCKS для безопасного восстановления",
+        en: "Cannot read restorable SOCKS settings"
+    )
 }

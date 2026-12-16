@@ -9,76 +9,70 @@ struct ProxySnapshotStore: Sendable {
     )
 
     func save(_ snapshots: [ProxySnapshot]) throws {
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-
-        let data = try JSONEncoder().encode(snapshots)
-        let fd = open(fileURL.path, O_WRONLY | O_CREAT | O_TRUNC, mode_t(0o600))
-        guard fd >= 0 else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        defer { close(fd) }
-
-        var offset = 0
-        while offset < data.count {
-            let written = data.withUnsafeBytes { rawBuffer in
-                write(fd, rawBuffer.baseAddress!.advanced(by: offset), data.count - offset)
-            }
-            if written <= 0 {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            offset += written
-        }
+        try SecureFile.write(JSONEncoder().encode(snapshots), to: fileURL)
     }
 
     func load() throws -> [ProxySnapshot] {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+        do {
+            let data = try Data(contentsOf: fileURL)
+            return try JSONDecoder().decode([ProxySnapshot].self, from: data)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return []
         }
-        let data = try Data(contentsOf: fileURL)
-        return try JSONDecoder().decode([ProxySnapshot].self, from: data)
     }
 
-    func clear() {
-        try? FileManager.default.removeItem(at: fileURL)
+    func clear() throws {
+        if unlink(fileURL.path) != 0 && errno != ENOENT {
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 }
 
 struct StaleSingBoxProcess: Equatable {
     let pid: Int32
+    let started: String
     let commandLine: String
+
+    init?(line: String) {
+        // ps fields: pid, ppid, five lstart fields, then the full command.
+        let fields = line.split(maxSplits: 7, whereSeparator: \.isWhitespace)
+        guard fields.count == 8, let pid = Int32(fields[0]), pid > 1,
+              fields[1] == "1" else { return nil }
+        self.pid = pid
+        started = fields[2...6].joined(separator: " ")
+        commandLine = String(fields[7].drop(while: \.isWhitespace))
+    }
 }
 
 enum StaleSingBoxPolicy {
-    static func shouldTerminate(commandLine: String, configPath: String) -> Bool {
-        let normalized = commandLine.replacingOccurrences(of: "\\ ", with: " ")
-        guard normalized.contains("sing-box") else { return false }
-        guard normalized.contains(configPath) else { return false }
-        return normalized.contains(" run ")
-            || normalized.contains(" run\t")
-            || normalized.hasSuffix(" run")
+    static func shouldTerminate(commandLine: String, configPath: String, executablePath: String) -> Bool {
+        guard executablePath.hasPrefix("/"), configPath.hasPrefix("/") else { return false }
+        return commandLine == "\(executablePath) run -c \(configPath)"
     }
 }
 
 struct StaleSingBoxCleaner {
     let configPath: String
+    let executablePath: String
 
     func terminateStaleProcesses() -> [StaleSingBoxProcess] {
-        let processes = listProcesses()
-            .filter { StaleSingBoxPolicy.shouldTerminate(commandLine: $0.commandLine, configPath: configPath) }
-
-        for process in processes {
-            Darwin.kill(process.pid, SIGTERM)
+        listProcesses().filter { process in
+            guard process.pid != getpid(),
+                  StaleSingBoxPolicy.shouldTerminate(commandLine: process.commandLine,
+                                                    configPath: configPath,
+                                                    executablePath: executablePath) else { return false }
+            // Revalidate ownership, orphan status, start time and command just
+            // before signalling. A PID alone can already refer to a new process.
+            guard listProcesses().contains(process) else { return false }
+            return Darwin.kill(process.pid, SIGTERM) == 0
         }
-        return processes
     }
 
     private func listProcesses() -> [StaleSingBoxProcess] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-axo", "pid=,command="]
+        process.arguments = ["-xww", "-U", String(getuid()), "-o", "pid=,ppid=,lstart=,command="]
+        process.environment = ["LC_TIME": "C", "LC_CTYPE": "UTF-8"]
 
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -89,20 +83,10 @@ struct StaleSingBoxCleaner {
         } catch {
             return []
         }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-
-        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        return output.split(separator: "\n").compactMap { line in
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard let firstSpace = trimmed.firstIndex(where: { $0 == " " || $0 == "\t" }) else {
-                return nil
-            }
-            let pidText = String(trimmed[..<firstSpace])
-            let commandStart = trimmed[firstSpace...].drop(while: { $0 == " " || $0 == "\t" })
-            guard let pid = Int32(pidText), pid != getpid() else {
-                return nil
-            }
-            return StaleSingBoxProcess(pid: pid, commandLine: String(commandStart))
-        }
+        guard process.terminationStatus == 0 else { return [] }
+        return String(decoding: data, as: UTF8.self).split(separator: "\n")
+            .compactMap { StaleSingBoxProcess(line: String($0)) }
     }
 }

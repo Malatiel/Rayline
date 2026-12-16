@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 
 struct ProfileSubscriptionSyncResult: Equatable {
     let addedCount: Int
@@ -320,34 +319,8 @@ final class ProfileManager: ObservableObject {
     }
 
     private func saveProfiles() {
-        let fm = FileManager.default
         do {
-            if !fm.fileExists(atPath: profilesDir.path) {
-                try fm.createDirectory(at: profilesDir, withIntermediateDirectories: true)
-            }
-            let data = try JSONEncoder().encode(profiles)
-            let tmpURL = profilesDir.appendingPathComponent(".profiles.\(UUID().uuidString).tmp")
-            let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
-            guard fd >= 0 else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            do {
-                defer { close(fd) }
-                var offset = 0
-                while offset < data.count {
-                    let written = data.withUnsafeBytes { rawBuffer in
-                        write(fd, rawBuffer.baseAddress!.advanced(by: offset), data.count - offset)
-                    }
-                    if written <= 0 {
-                        throw CocoaError(.fileWriteUnknown)
-                    }
-                    offset += written
-                }
-            } catch {
-                try? fm.removeItem(at: tmpURL)
-                throw error
-            }
-            _ = try fm.replaceItemAt(profilesFile, withItemAt: tmpURL)
+            try SecureFile.write(JSONEncoder().encode(profiles), to: profilesFile)
             lastError = nil
         } catch {
             let L = LanguageManager.shared

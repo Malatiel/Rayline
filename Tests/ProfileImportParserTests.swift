@@ -48,6 +48,13 @@ final class ProfileImportParserTests: XCTestCase {
         XCTAssertTrue(result.failures.isEmpty)
     }
 
+    func testMixedCaseSchemeAndSecurityAreRecognizedWithoutChangingThePassword() {
+        let result = ProfileImportParser.parse("TroJan://MixedCase@node.example:443?security=TLS")
+        XCTAssertTrue(result.failures.isEmpty)
+        XCTAssertEqual(result.profiles.first?.uuid, "MixedCase")
+        XCTAssertEqual(result.profiles.first?.security, "tls")
+    }
+
     func testGivenHugeImportTextWhenParsedThenItIsRejectedWithoutScanningSecrets() {
         let huge = String(repeating: "vless://00000000-0000-0000-0000-000000000003@huge.example:443?security=tls&type=tcp#Huge\n", count: 30_000)
 

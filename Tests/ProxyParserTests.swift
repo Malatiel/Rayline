@@ -46,6 +46,26 @@ final class ProxyParserTests: XCTestCase {
         XCTAssertEqual(cfg.network, "grpc")
     }
 
+    func testVlessGrpcServiceNameSurvivesImportExportAndConfigGeneration() throws {
+        let link = "vless://id@grpc.example:443?security=tls&type=grpc&serviceName=svc%2Fname"
+        for uri in [link, link + "&path=ignored"] {
+            let profile = try ProxyParser.parse(uri)
+            XCTAssertEqual(profile.path, "svc/name")
+            let exported = profile.toURL()
+            XCTAssertTrue(exported.contains("serviceName=svc%2Fname"))
+            let reimported = try ProxyParser.parse(exported)
+            let proxy = try XCTUnwrap(outbound(tagged: "proxy", in: reimported.toSingBoxConfig()))
+            let transport = try XCTUnwrap(proxy["transport"] as? [String: Any])
+            XCTAssertEqual(transport["service_name"] as? String, "svc/name")
+        }
+    }
+
+    func testVlessPercentEncodedIDIsDecodedOnceAndReexported() throws {
+        let profile = try ProxyParser.parse("vless://user%40demo@node.example:443")
+        XCTAssertEqual(profile.uuid, "user@demo")
+        XCTAssertEqual(try ProxyParser.parse(profile.toURL()).uuid, profile.uuid)
+    }
+
     func testVlessNoSecurity() throws {
         let uuid = "e1f2a3b4-2222-3333-4444-555566667777"
         let uri = "vless://\(uuid)@plainserver.io:1234?security=none&type=tcp"
@@ -291,6 +311,79 @@ final class ProxyParserTests: XCTestCase {
         }
     }
 
+    func testMissingOrMalformedCredentialsCannotCreateProfiles() {
+        let missingID = Data(#"{"add":"node.example","port":443}"#.utf8).base64EncodedString()
+        for link in [
+            "vless://@node.example:443",
+            "vmess://\(missingID)",
+            "trojan://@node.example:443",
+            "trojan://invalid%xx@node.example:443",
+            "ss://missing-separator@node.example:443",
+            "ss://:password@node.example:443",
+            "ss://aes-128-gcm:@node.example:443",
+        ] {
+            XCTAssertThrowsError(try ProxyParser.parse(link)) { error in
+                XCTAssertEqual(error as? ParseError, .invalidCredentials)
+            }
+        }
+    }
+
+    func testUnknownSecurityAndInvalidVMessTLSCannotDisableEncryption() {
+        let badTLS = Data(#"{"add":"node.example","port":443,"id":"id","tls":true}"#.utf8).base64EncodedString()
+        for link in [
+            "vless://id@node.example:443?security=tls-invalid",
+            "vless://id@node.example:443?security=tls&security=none",
+            "vless://id@node.example:443?security",
+            "vless://id@node.example:443?security=",
+            "vless://id@node.example:443?security=reality",
+            "trojan://pw@node.example:443?security=reality",
+            "vmess://\(badTLS)",
+        ] {
+            XCTAssertThrowsError(try ProxyParser.parse(link)) { error in
+                XCTAssertEqual(error as? ParseError, .unsupportedSecurity)
+            }
+        }
+    }
+
+    func testUppercaseTLSInImportedAndSavedProfilesStaysEnabled() throws {
+        let vmess = Data(#"{"add":"node.example","port":443,"id":"id","tls":"TLS"}"#.utf8).base64EncodedString()
+        for link in [
+            "vless://id@node.example:443?security=TLS",
+            "trojan://pw@node.example:443?security=TLS",
+            "vmess://\(vmess)",
+        ] {
+            var profile = try ProxyParser.parse(link)
+            XCTAssertEqual(profile.security, "tls")
+            profile.security = "TLS"
+            let data = try JSONEncoder().encode(profile)
+            let saved = try JSONDecoder().decode(ProxyConfig.self, from: data)
+            XCTAssertTrue(saved.isValid)
+            XCTAssertEqual(tlsBlock(in: saved.toSingBoxConfig())?["enabled"] as? Bool, true)
+        }
+    }
+
+    func testInvalidSavedProfilesCannotGenerateSingleOrFailoverOutbounds() throws {
+        let valid = try ProxyParser.parse("trojan://pw@node.example:443")
+        var badSecurity = valid
+        badSecurity.security = "unknown"
+        var missingPassword = valid
+        missingPassword.uuid = ""
+        for invalid in [badSecurity, missingPassword] {
+            XCTAssertFalse(invalid.isValid)
+            XCTAssertTrue(outbounds(in: invalid.toSingBoxConfig()).isEmpty)
+            XCTAssertNil(ProxyConfig.singBoxFailoverConfig(profiles: [valid, invalid]))
+        }
+    }
+
+    func testLegacyTrojanWithEmptySecurityMatchesTLSForDeduplication() throws {
+        let tls = try ProxyParser.parse("trojan://pw@node.example:443")
+        let plain = try ProxyParser.parse("trojan://pw@node.example:443?security=none")
+        var legacy = tls
+        legacy.security = ""
+        XCTAssertTrue(legacy.hasSameConnection(as: tls))
+        XCTAssertFalse(legacy.hasSameConnection(as: plain))
+    }
+
     // MARK: - sing-box Config Generation
 
     /// Decodes a generated sing-box config into a dictionary. Lets sing-box
@@ -454,6 +547,15 @@ final class ProxyParserTests: XCTestCase {
         XCTAssertTrue(json.contains("mypublickey123"), "Must contain the public_key value")
         XCTAssertTrue(json.contains("deadbeef"), "Must contain the short_id value")
         XCTAssertTrue(json.contains("chrome"), "Must contain fingerprint value")
+    }
+
+    func testRealityWithoutFingerprintStillEnablesRequiredUTLS() throws {
+        let profile = try ProxyParser.parse("vless://sample@node.example:443?security=reality&pbk=sample")
+        let proxy = try XCTUnwrap(outbound(tagged: "proxy", in: profile.toSingBoxConfig()))
+        let tls = try XCTUnwrap(proxy["tls"] as? [String: Any])
+        let utls = try XCTUnwrap(tls["utls"] as? [String: Any])
+        XCTAssertEqual(utls["enabled"] as? Bool, true)
+        XCTAssertEqual(utls["fingerprint"] as? String, "chrome")
     }
 
     func testSingBoxVlessTLSNoReality() throws {

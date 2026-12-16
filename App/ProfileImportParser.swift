@@ -30,12 +30,7 @@ enum ProfileImportParser {
 
         for candidate in candidates {
             do {
-                let profile = try ProxyParser.parse(candidate)
-                if profile.isValid {
-                    profiles.append(profile)
-                } else {
-                    failures.append(ProfileImportFailure(input: candidate, message: "Link has no server or port"))
-                }
+                profiles.append(try ProxyParser.parse(candidate))
             } catch {
                 failures.append(ProfileImportFailure(input: candidate, message: error.localizedDescription))
             }
@@ -121,7 +116,7 @@ extension ProxyConfig {
             && uuid == other.uuid
             && server == other.server
             && port == other.port
-            && normalized(security, defaultValue: "none") == normalized(other.security, defaultValue: "none")
+            && normalizedSecurity == other.normalizedSecurity
             && normalized(network, defaultValue: "tcp") == normalized(other.network, defaultValue: "tcp")
             && sni == other.sni
             && host == other.host

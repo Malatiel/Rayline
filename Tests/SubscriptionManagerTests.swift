@@ -20,6 +20,27 @@ final class SubscriptionManagerTests: XCTestCase {
         super.tearDown()
     }
 
+    func testOverlappingRefreshDoesNotReplaceSameSourceTwice() async throws {
+        let manager = SubscriptionManager(subscriptionsDir: tmpDir)
+        let profiles = ProfileManager(profilesDir: tmpDir)
+        let source = try manager.addSource(urlString: "https://provider.example/list", name: "Test")
+        let first = await manager.refresh(
+            sourceId: source.id, profileManager: profiles,
+            fetch: { _ in
+                let second = await manager.refresh(
+                    sourceId: source.id, profileManager: profiles,
+                    fetch: { _ in XCTFail("Duplicate fetch"); return "" },
+                    measureLatency: { _ in nil }
+                )
+                XCTAssertEqual(second.message, SubscriptionError.refreshInProgress.localizedDescription)
+                return "trojan://sample@server.example:443"
+            },
+            measureLatency: { _ in nil }
+        )
+        XCTAssertEqual(first.addedCount, 1)
+        XCTAssertEqual(profiles.profiles.map(\.server), ["server.example"])
+    }
+
     func testGivenValidSubscriptionWhenAddedThenItPersistsWithOwnerOnlyPermissions() throws {
         let manager = SubscriptionManager(subscriptionsDir: tmpDir)
 
@@ -517,6 +538,33 @@ final class SubscriptionManagerTests: XCTestCase {
 
         XCTAssertEqual(summary.failedCount, 1)
         XCTAssertEqual(profiles.profiles.map(\.server), ["kept.example"])
+    }
+
+    func testRefreshWithOnlyMalformedCredentialsPreservesExistingProfilesAndSelection() async throws {
+        let subscriptions = SubscriptionManager(subscriptionsDir: tmpDir)
+        let profiles = ProfileManager(profilesDir: tmpDir.appendingPathComponent("profiles"))
+        let source = try subscriptions.addSource(urlString: "https://sub.example/list", name: "Primary")
+        var existing = try ProxyParser.parse("trojan://pw@kept.example:443")
+        existing.sourceId = source.id
+        existing.sourceName = source.name
+        profiles.addProfile(existing)
+
+        let summary = await subscriptions.refresh(
+            sourceId: source.id,
+            profileManager: profiles,
+            fetch: { _ in "trojan://@new.example:443\nss://malformed@new.example:443" },
+            measureLatency: { _ in
+                XCTFail("Invalid subscriptions must not trigger latency checks")
+                return nil
+            }
+        )
+
+        XCTAssertEqual(summary.addedCount, 0)
+        XCTAssertEqual(summary.removedCount, 0)
+        XCTAssertEqual(summary.failedCount, 2)
+        XCTAssertNotNil(subscriptions.sources.first?.lastError)
+        XCTAssertEqual(profiles.profiles, [existing])
+        XCTAssertEqual(profiles.activeProfileId, existing.id)
     }
 
     func testGivenEmptySuccessfulSubscriptionWithExistingSourceProfilesThenRefreshFailsAndKeepsProfiles() async throws {

@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 
 struct SubscriptionSource: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
@@ -50,6 +49,7 @@ enum SubscriptionError: LocalizableError, Equatable {
     case proxyLinkNotSubscription
     case duplicateURL
     case sourceNotFound
+    case refreshInProgress
 
     var localizedMessage: LocalizedMessage {
         switch self {
@@ -64,6 +64,8 @@ enum SubscriptionError: LocalizableError, Equatable {
             return LocalizedMessage(ru: "Такая подписка уже добавлена", en: "This subscription is already added")
         case .sourceNotFound:
             return LocalizedMessage(ru: "Подписка не найдена", en: "Subscription not found")
+        case .refreshInProgress:
+            return LocalizedMessage(ru: "Подписка уже обновляется", en: "Subscription refresh in progress")
         }
     }
 }
@@ -113,6 +115,7 @@ final class SubscriptionManager: ObservableObject {
 
     private let refreshPolicy: SubscriptionRefreshPolicy
     private var autoRefreshTimer: Timer?
+    private var refreshing = Set<UUID>()
 
     convenience init() {
         self.init(subscriptionsDir: Self.defaultSubscriptionsDir)
@@ -243,6 +246,14 @@ final class SubscriptionManager: ObservableObject {
         }
 
         let source = sources[idx]
+        guard refreshing.insert(sourceId).inserted else {
+            return SubscriptionRefreshResult(
+                sourceId: sourceId, sourceName: source.name, addedCount: 0,
+                skippedDuplicateCount: 0, failedCount: 1, fastestProfileName: nil,
+                message: SubscriptionError.refreshInProgress.localizedDescription
+            )
+        }
+        defer { refreshing.remove(sourceId) }
         guard let url = URL(string: source.url) else {
             return finishRefresh(
                 sourceId: source.id,
@@ -510,7 +521,7 @@ final class SubscriptionManager: ObservableObject {
 
     private func saveSources() {
         do {
-            try SecureJSONFile.write(sources, to: subscriptionsFile, directory: subscriptionsDir)
+            try SecureFile.write(JSONEncoder().encode(sources), to: subscriptionsFile)
             lastError = nil
         } catch {
             let L = LanguageManager.shared
@@ -528,13 +539,25 @@ enum SubscriptionContentFetcher {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: request)
         if let http = response as? HTTPURLResponse,
            !(200...299).contains(http.statusCode) {
             throw SubscriptionFetchError.httpStatus(http.statusCode)
         }
-        guard data.count <= ProfileImportParser.maxInputBytes else {
+        guard response.expectedContentLength <= Int64(ProfileImportParser.maxInputBytes) else {
             throw SubscriptionFetchError.tooLarge
+        }
+        return try await read(bytes, limit: ProfileImportParser.maxInputBytes)
+    }
+
+    static func read<Bytes: AsyncSequence>(_ bytes: Bytes, limit: Int) async throws -> String
+    where Bytes.Element == UInt8 {
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw SubscriptionFetchError.tooLarge }
+            data.append(byte)
         }
         guard let text = String(data: data, encoding: .utf8) else {
             throw SubscriptionFetchError.nonUTF8
@@ -546,40 +569,5 @@ enum SubscriptionContentFetcher {
 enum SubscriptionLatencyMeasurer {
     static func measure(_ profile: ProxyConfig) async -> Int? {
         await TCPProbe.measure(host: profile.server, port: profile.port, timeout: 2.0)
-    }
-}
-
-enum SecureJSONFile {
-    static func write<T: Encodable>(_ value: T, to fileURL: URL, directory: URL) throws {
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: directory.path) {
-            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-
-        let data = try JSONEncoder().encode(value)
-        let tmpURL = directory.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
-        let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
-        guard fd >= 0 else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-
-        do {
-            defer { close(fd) }
-            var offset = 0
-            while offset < data.count {
-                let written = data.withUnsafeBytes { rawBuffer in
-                    Darwin.write(fd, rawBuffer.baseAddress!.advanced(by: offset), data.count - offset)
-                }
-                if written <= 0 {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                offset += written
-            }
-        } catch {
-            try? fm.removeItem(at: tmpURL)
-            throw error
-        }
-
-        _ = try fm.replaceItemAt(fileURL, withItemAt: tmpURL)
     }
 }

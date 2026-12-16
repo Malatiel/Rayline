@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 
 enum DiagnosticRedactor {
     static func redact(
@@ -9,12 +8,17 @@ enum DiagnosticRedactor {
         var output = input
 
         output = replace(
-            #"\b(vless|vmess|ss|trojan)://[^\s<>)"']+"#,
+            #"(?i)\b(vless|vmess|ss|trojan)://[^\s<>"]+"#,
             in: output,
             with: "<redacted-proxy-url>"
         )
         output = replace(
-            #"(?i)\b[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\b"#,
+            #"(?i)\bhttps?://[^\s<>"]+"#,
+            in: output,
+            with: "<redacted-url>"
+        )
+        output = replace(
+            #"(?i)\b[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b"#,
             in: output,
             with: "<redacted-uuid>"
         )
@@ -91,23 +95,7 @@ struct DiagnosticExporter {
     }
 
     static func write(_ report: String, to url: URL) throws {
-        let data = Data(report.utf8)
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, mode_t(0o600))
-        guard fd >= 0 else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        defer { close(fd) }
-
-        var offset = 0
-        while offset < data.count {
-            let written = data.withUnsafeBytes { rawBuffer in
-                Darwin.write(fd, rawBuffer.baseAddress!.advanced(by: offset), data.count - offset)
-            }
-            if written <= 0 {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            offset += written
-        }
+        try SecureFile.write(Data(report.utf8), to: url)
     }
 }
 
