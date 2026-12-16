@@ -542,14 +542,19 @@ enum SubscriptionContentFetcher {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(for: request)
-        if let http = response as? HTTPURLResponse,
-           !(200...299).contains(http.statusCode) {
+        try validate(response)
+        return try await read(bytes, limit: ProfileImportParser.maxInputBytes)
+    }
+
+    static func validate(_ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard http.statusCode == 200 else {
             throw SubscriptionFetchError.httpStatus(http.statusCode)
         }
+        guard http.value(forHTTPHeaderField: "Content-Range") == nil else { throw URLError(.badServerResponse) }
         guard response.expectedContentLength <= Int64(ProfileImportParser.maxInputBytes) else {
             throw SubscriptionFetchError.tooLarge
         }
-        return try await read(bytes, limit: ProfileImportParser.maxInputBytes)
     }
 
     static func read<Bytes: AsyncSequence>(_ bytes: Bytes, limit: Int) async throws -> String

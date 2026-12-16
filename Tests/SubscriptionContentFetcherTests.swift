@@ -2,6 +2,21 @@ import XCTest
 @testable import RaylineCore
 
 final class SubscriptionContentFetcherTests: XCTestCase {
+    func testPartialHTTPResponseCannotReplaceAnEntireSubscription() throws {
+        let url = try XCTUnwrap(URL(string: "https://provider.example/source"))
+        let partial: [(Int, [String: String])] = [(206, [:]), (200, ["Content-Range": "bytes 0-9/100"])]
+        for (code, fields) in partial {
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: url, statusCode: code, httpVersion: nil, headerFields: fields
+            ))
+            XCTAssertThrowsError(try SubscriptionContentFetcher.validate(response))
+        }
+        let complete = try XCTUnwrap(HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil, headerFields: nil
+        ))
+        XCTAssertNoThrow(try SubscriptionContentFetcher.validate(complete))
+    }
+
     private func stream(_ bytes: [UInt8]) -> AsyncStream<UInt8> {
         AsyncStream { continuation in
             for byte in bytes { continuation.yield(byte) }
