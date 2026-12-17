@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
-    url: https://github.com/Malatiel/raylineVPN/security/advisories/new
+    url: https://github.com/Malatiel/rayline/blob/main/SECURITY.md#reporting-a-vulnerability
     about: Report vulnerabilities privately. Do not open a public issue with secrets, exploit details, proxy links, UUIDs, passwords, or raw logs.

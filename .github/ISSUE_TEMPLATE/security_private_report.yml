@@ -9,8 +9,8 @@ body:
         proxy links, UUIDs, passwords, private keys, Apple signing credentials,
         local filesystem paths, or raw logs.
 
-        For vulnerabilities, use GitHub's private advisory flow:
-        https://github.com/Malatiel/raylineVPN/security/advisories/new
+        Follow the security policy to report a vulnerability privately.
+        https://github.com/Malatiel/rayline/blob/main/SECURITY.md#reporting-a-vulnerability
 
         For ordinary support, export redacted diagnostics from Rayline's Log tab
         and review the file before attaching it.
