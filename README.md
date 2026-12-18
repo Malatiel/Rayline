@@ -240,6 +240,9 @@ For local data handling, logs, clipboard behavior, and uninstall notes, see
 For common local issues, see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 For safe support requests, see [SUPPORT.md](SUPPORT.md).
 
+For setup questions, compatibility reports, and feedback, join the
+[Rayline discussion](https://github.com/Malatiel/Rayline/discussions/2).
+
 ---
 
 ## Known limitations
